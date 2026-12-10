@@ -190,8 +190,10 @@ def sentry_events():
     sentry_sdk.init(
         dsn="https://public@sentry.invalid/1",
         transport=transport,
-        integrations=[HttpxIntegration()],
-        **SENTRY_OPTIONS,
+        **{
+            **SENTRY_OPTIONS,
+            "integrations": [HttpxIntegration(), *SENTRY_OPTIONS["integrations"]],
+        },
     )
     try:
         yield transport
@@ -293,3 +295,26 @@ def test_real_sdk_event_carries_no_request_body(sentry_events):
     ]
     assert event["request"]["url"].endswith("/feedback")
     assert not event["request"].get("data")
+
+
+def test_span_scrubber_redacts_urls_ids_and_query_attributes():
+    """sentry-sdk 3 sends spans through before_send_span, not before_send."""
+    from backend.observability import _scrub_span
+
+    user_id = str(uuid.uuid4())
+    span = {
+        "name": f"GET https://api.trakt.tv/users/alice/history?api_key=k#frag {user_id}",
+        "attributes": {
+            "url.full": "https://api.themoviedb.org/3/movie/1?api_key=secret",
+            "http.query": "api_key=secret",
+            "url.query": "api_key=secret",
+            "http.fragment": "frag",
+            "http.response.status_code": 200,
+        },
+    }
+    out = _scrub_span(span, {})
+    assert out["name"] == "GET https://api.trakt.tv/users/[Filtered]/history [Filtered]"
+    assert out["attributes"] == {
+        "url.full": "https://api.themoviedb.org/3/movie/1",
+        "http.response.status_code": 200,
+    }
