@@ -8,6 +8,7 @@ import re
 from contextvars import ContextVar
 
 from sentry_sdk.consts import SPANDATA
+from sentry_sdk.integrations.logging import LoggingIntegration
 
 _PROVIDER_USER_PATH = re.compile(r"/users/[^/?#\s]+")
 _URL_IN_TEXT = re.compile(r"https?://[^\s'\"<>]+")
@@ -163,12 +164,43 @@ def _scrub_event(event: dict, hint: dict) -> dict:
     return event
 
 
+def _scrub_span(span: dict, hint: dict) -> dict:
+    """Scrub a span before it is sent (sentry-sdk 3 sends spans, not transactions).
+
+    Only the name and attributes survive ``before_send_span``. Query and fragment
+    attributes are dropped outright; every other string attribute, and the name,
+    has its URLs and UUIDs redacted like any other free text.
+    """
+    if isinstance(span.get("name"), str):
+        span["name"] = _redact_text(span["name"])
+    attributes = span.get("attributes") or {}
+    for key in list(attributes):
+        if "query" in key or "fragment" in key:
+            del attributes[key]
+        elif isinstance(attributes[key], str):
+            attributes[key] = _redact_text(attributes[key])
+    return span
+
+# sentry-sdk 3 replaced send_default_pii / include_local_variables with
+# data_collection, whose defaults collect user info, request bodies and frame
+# variables. Opt out of each explicitly to keep the v2 privacy posture.
 SENTRY_OPTIONS = dict(
-    send_default_pii=False,
+    data_collection=dict(
+        user_info=False,
+        cookies={"mode": "off"},
+        http_bodies=[],
+        url_query_params={"mode": "off"},
+        database_query_data=False,
+        stack_frame_variables=False,
+    ),
     max_request_body_size="never",
-    include_local_variables=False,
+    # sentry-sdk 3's logging integration ships every INFO+ line as a Sentry log
+    # (bypassing the scrubbers above) and no longer turns ERROR lines into
+    # events. Keep v2's behaviour: ERROR+ become (scrubbed) events, nothing is
+    # sent as a Sentry log.
+    integrations=[LoggingIntegration(level=None, event_level=logging.ERROR)],
     traces_sample_rate=0.1,
     before_send=_scrub_event,
-    before_send_transaction=_scrub_event,
+    before_send_span=_scrub_span,
     before_breadcrumb=_scrub_breadcrumb,
 )
