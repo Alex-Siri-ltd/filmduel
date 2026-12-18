@@ -7,7 +7,7 @@ import ssl
 import uuid
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from pydantic import Field, field_validator, model_validator
@@ -40,6 +40,15 @@ class _TolerantEnvSource(EnvSettingsSource):
 
 
 _LOCALHOST_DB_DEFAULT = "postgresql+asyncpg://postgres:postgres@localhost:5432/postgres"
+
+LlmGatewayVendor = Literal["requesty", "openrouter"]
+
+# Gateways whose processor details the privacy policy and consent modal can
+# state (frontend/src/lib/aiGateway.js); any other host is disclosed by name only.
+_LLM_GATEWAY_DOMAINS: dict[str, LlmGatewayVendor] = {
+    "requesty.ai": "requesty",
+    "openrouter.ai": "openrouter",
+}
 
 # The only schemes the installed redis client (limits' RedisStorage) accepts.
 _RATE_LIMIT_STORAGE_SCHEMES = ("redis://", "rediss://", "redis+unix://")
@@ -290,7 +299,8 @@ class Settings(BaseSettings):
     # TMDB for poster images
     TMDB_API_KEY: str = ""
 
-    # LLM (OpenRouter / Requesty.ai)
+    # LLM (OpenRouter / Requesty.ai). The privacy disclosure names whichever
+    # gateway this points at (llm_gateway_vendor, #984).
     LLM_API_KEY: str = ""
     LLM_BASE_URL: str = "https://router.requesty.ai/v1"
     LLM_MODEL: str = "google/gemini-3.1-flash-lite-preview"
@@ -510,6 +520,19 @@ class Settings(BaseSettings):
         if not _PLAIN_HOSTNAME.fullmatch(dsn.host):
             return ""
         return f"{dsn.scheme}://{dsn.netloc}"
+
+    @property
+    def llm_gateway_host(self) -> str:
+        return urlparse(self.LLM_BASE_URL).hostname or ""
+
+    @property
+    def llm_gateway_vendor(self) -> LlmGatewayVendor | None:
+        """The known gateway LLM_BASE_URL points at, or None for any other host."""
+        host = self.llm_gateway_host
+        for domain, vendor in _LLM_GATEWAY_DOMAINS.items():
+            if host == domain or host.endswith("." + domain):
+                return vendor
+        return None
 
 
 @lru_cache

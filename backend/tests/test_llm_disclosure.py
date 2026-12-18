@@ -12,8 +12,10 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 from backend.config import Settings
+from backend.main import app
 from backend.services.curator import curate_tournament
 from backend.services.suggest import (
     CANDIDATE_LIMIT,
@@ -233,6 +235,40 @@ class TestTournamentPayloadMatchesDisclosure:
         assert "<data>heists</data>" in prompt
 
 
+def _settings(**overrides) -> Settings:
+    return Settings(
+        SECRET_KEY="test-secret-key-for-unit-tests!!",
+        TRAKT_CLIENT_ID="",
+        TRAKT_CLIENT_SECRET="",
+        DATABASE_URL="postgresql+asyncpg://localhost/test",
+        CORS_ORIGINS=["https://filmduel.example.com"],
+        **overrides,
+    )
+
+
 class TestGatewayMatchesDisclosure:
-    def test_default_gateway_is_the_disclosed_vendor(self):
-        assert "requesty.ai" in Settings.model_fields["LLM_BASE_URL"].default
+    """Policy and modal name the processor LLM_BASE_URL points at (#984)."""
+
+    def test_default_gateway_is_requesty(self):
+        assert _settings().llm_gateway_vendor == "requesty"
+
+    @pytest.mark.parametrize(
+        ("base_url", "vendor"),
+        [
+            ("https://openrouter.ai/api/v1", "openrouter"),
+            ("https://eu.router.requesty.ai/v1", "requesty"),
+            ("https://api.example.com/v1", None),
+            ("https://notrequesty.ai/v1", None),
+            ("https://requesty.ai.example.com/v1", None),
+        ],
+    )
+    def test_overridden_gateway_is_classified_by_host(self, base_url, vendor):
+        assert _settings(LLM_BASE_URL=base_url).llm_gateway_vendor == vendor
+
+    def test_endpoint_reports_the_configured_gateway_without_a_session(self):
+        settings = _settings(LLM_BASE_URL="https://openrouter.ai/api/v1")
+        with patch("backend.routers.privacy.get_settings", return_value=settings):
+            response = TestClient(app).get("/api/privacy/ai-gateway")
+
+        assert response.status_code == 200
+        assert response.json() == {"vendor": "openrouter", "host": "openrouter.ai"}

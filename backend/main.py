@@ -45,6 +45,7 @@ from backend.routers import (
     feedback,
     users,
     csp_report,
+    privacy,
 )
 from backend.schemas import SELF_DUEL_ERROR_MSG
 
@@ -305,6 +306,7 @@ app.include_router(swipe.router)
 app.include_router(tournaments.router)
 app.include_router(feedback.router)
 app.include_router(csp_report.router)
+app.include_router(privacy.router)
 
 
 @app.get(HEALTH_PATH)
