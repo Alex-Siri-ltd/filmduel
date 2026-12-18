@@ -97,6 +97,20 @@ The service SHALL refuse to start when the database URL is missing or a placehol
 - WHEN the service starts
 - THEN it refuses to start and names the problem
 
+### Requirement: AI calls cannot starve the database pool
+
+The service SHALL cap how many AI requests are in flight at once. While the cap is reached, a new AI request SHALL be refused immediately as busy, with a retry-after hint, rather than waiting for a slot. The service SHALL refuse to start when the cap is not below the database connection pool's capacity, so AI calls always leave a connection free for everything else.
+
+#### Scenario: AI at capacity
+- GIVEN as many AI requests in flight as the cap allows
+- WHEN another user requests suggestions or an AI-curated tournament
+- THEN the request is refused at once as busy, with a retry-after hint
+
+#### Scenario: Cap as large as the pool
+- GIVEN a configured AI cap equal to the database pool capacity
+- WHEN the service starts
+- THEN it refuses to start
+
 ### Requirement: Allowed origins are checked at startup
 
 The service SHALL refuse to start when an allowed origin is not exactly scheme://host[:port], with no userinfo, trailing slash, path, query or fragment. On a hosted platform it SHALL also refuse to start when any allowed origin is a loopback origin (as the unset default is) or is not https.
