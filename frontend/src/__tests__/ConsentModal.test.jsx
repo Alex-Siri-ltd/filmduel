@@ -6,16 +6,28 @@ import PrivacyPolicy from "../pages/PrivacyPolicy";
 vi.mock("../api", () => ({
   acceptConsent: vi.fn(),
   deleteAccount: vi.fn(),
+  getAiGateway: vi.fn(),
   withdrawConsent: vi.fn(),
 }));
 
-import { acceptConsent, deleteAccount } from "../api";
+import { acceptConsent, deleteAccount, getAiGateway } from "../api";
+
+async function renderLoaded(ui) {
+  const result = render(ui);
+  await waitFor(() =>
+    expect(screen.queryByText(/the AI gateway|our AI gateway/)).not.toBeInTheDocument()
+  );
+  return result;
+}
 
 describe("ConsentModal", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getAiGateway.mockResolvedValue({ vendor: "requesty", host: "router.requesty.ai" });
+  });
 
-  it("renders consent content and accept button", () => {
-    render(<ConsentModal onAccepted={vi.fn()} />);
+  it("renders consent content and accept button", async () => {
+    await renderLoaded(<ConsentModal onAccepted={vi.fn()} />);
     expect(screen.getByText(/before you continue/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /i accept/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /privacy policy/i })).toBeInTheDocument();
@@ -23,8 +35,8 @@ describe("ConsentModal", () => {
 
   // Counterpart of backend/tests/test_llm_disclosure.py: both sides pin the same
   // fields, so widening either one without the other fails a test.
-  it("itemizes every category of data sent to the AI gateway", () => {
-    render(<ConsentModal onAccepted={vi.fn()} />);
+  it("itemizes every category of data sent to the AI gateway", async () => {
+    await renderLoaded(<ConsentModal onAccepted={vi.fn()} />);
 
     const suggestions = screen.getByText(/AI Watch Suggestions/i).closest("li");
     expect(suggestions).toHaveTextContent(/top 10 and bottom 5 ranked films/i);
@@ -48,8 +60,8 @@ describe("ConsentModal", () => {
   });
 
   // The summary must name every processor the full policy does, for either sign-in provider (#980).
-  it("discloses both sign-in providers and feedback screenshots", () => {
-    render(<ConsentModal onAccepted={vi.fn()} />);
+  it("discloses both sign-in providers and feedback screenshots", async () => {
+    await renderLoaded(<ConsentModal onAccepted={vi.fn()} />);
 
     expect(screen.getByText(/OAuth tokens/i)).toHaveTextContent(/Trakt or SIMKL/i);
     expect(screen.getByText(/watch history/i)).toHaveTextContent(/Trakt or SIMKL/i);
@@ -58,8 +70,8 @@ describe("ConsentModal", () => {
 
   // Read the processors from the policy itself so a service added there fails here
   // until the summary names it too.
-  it("names every processor in the privacy policy's Third-Party Services list", () => {
-    const { unmount } = render(<PrivacyPolicy />);
+  it("names every processor in the privacy policy's Third-Party Services list", async () => {
+    const { unmount } = await renderLoaded(<PrivacyPolicy />);
     const services = screen.getByRole("heading", { name: /third-party services/i }).closest("section");
     const processors = [...services.querySelectorAll("li > strong")].map((el) =>
       el.textContent.replace(/\s*\(.*\)$/, "")
@@ -67,18 +79,48 @@ describe("ConsentModal", () => {
     expect(processors.length).toBeGreaterThan(0);
     unmount();
 
-    render(<ConsentModal onAccepted={vi.fn()} />);
+    await renderLoaded(<ConsentModal onAccepted={vi.fn()} />);
     const summary = screen.getByText(/collects the following data/i).parentElement.textContent;
     for (const processor of processors) {
       expect(summary).toContain(processor);
     }
   });
 
+  // The disclosed processor is the one LLM_BASE_URL points at (#984).
+  it("names the configured gateway instead of Requesty", async () => {
+    getAiGateway.mockResolvedValue({ vendor: "openrouter", host: "openrouter.ai" });
+    await renderLoaded(<ConsentModal onAccepted={vi.fn()} />);
+
+    for (const label of [/AI Watch Suggestions/i, /AI-Curated Tournaments/i]) {
+      const item = screen.getByText(label).closest("li");
+      expect(item).toHaveTextContent(/sent to OpenRouter/);
+      expect(item).not.toHaveTextContent(/Requesty/);
+    }
+  });
+
+  it("does not accept consent before the AI processor is known", () => {
+    getAiGateway.mockReturnValue(new Promise(() => {}));
+    render(<ConsentModal onAccepted={vi.fn()} />);
+
+    expect(screen.getByRole("button", { name: /i accept/i })).toBeDisabled();
+    expect(screen.getByText(/AI Watch Suggestions/i).closest("li")).not.toHaveTextContent(
+      /Requesty/
+    );
+  });
+
+  it("keeps accept disabled and says so when the AI processor cannot be loaded", async () => {
+    getAiGateway.mockRejectedValue(new Error("Request failed"));
+    render(<ConsentModal onAccepted={vi.fn()} />);
+
+    expect(await screen.findByText(/couldn't load the ai processor/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /i accept/i })).toBeDisabled();
+  });
+
   it("calls acceptConsent('2.2') and passes the updated user to onAccepted", async () => {
     const user = { pool_import_status: "importing" };
     acceptConsent.mockResolvedValueOnce(user);
     const onAccepted = vi.fn();
-    render(<ConsentModal onAccepted={onAccepted} />);
+    await renderLoaded(<ConsentModal onAccepted={onAccepted} />);
     fireEvent.click(screen.getByRole("button", { name: /i accept/i }));
     await waitFor(() => {
       expect(acceptConsent).toHaveBeenCalledWith("2.2");
@@ -90,7 +132,7 @@ describe("ConsentModal", () => {
   it("shows Saving... and disables button while loading", async () => {
     let resolve;
     acceptConsent.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
-    render(<ConsentModal onAccepted={vi.fn()} />);
+    await renderLoaded(<ConsentModal onAccepted={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: /i accept/i }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /saving/i })).toBeDisabled();
@@ -100,7 +142,7 @@ describe("ConsentModal", () => {
 
   it("re-enables button and shows error message when acceptConsent throws", async () => {
     acceptConsent.mockRejectedValueOnce(new Error("Network error"));
-    render(<ConsentModal onAccepted={vi.fn()} />);
+    await renderLoaded(<ConsentModal onAccepted={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: /i accept/i }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /i accept/i })).not.toBeDisabled();
@@ -113,7 +155,7 @@ describe("ConsentModal", () => {
       .mockRejectedValueOnce(new Error("Network error"))
       .mockResolvedValueOnce({});
     const onAccepted = vi.fn();
-    render(<ConsentModal onAccepted={onAccepted} />);
+    await renderLoaded(<ConsentModal onAccepted={onAccepted} />);
     fireEvent.click(screen.getByRole("button", { name: /i accept/i }));
     await waitFor(() => {
       expect(screen.getByText("Network error")).toBeInTheDocument();
@@ -129,7 +171,7 @@ describe("ConsentModal", () => {
   it("offers the data export and account deletion without accepting", async () => {
     vi.stubGlobal("location", { href: "" });
     deleteAccount.mockResolvedValueOnce(null);
-    render(<ConsentModal onAccepted={vi.fn()} />);
+    await renderLoaded(<ConsentModal onAccepted={vi.fn()} />);
 
     expect(screen.getByRole("link", { name: /download my data/i })).toHaveAttribute(
       "href",

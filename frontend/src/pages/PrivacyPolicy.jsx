@@ -1,8 +1,12 @@
 import { CURRENT_PRIVACY_POLICY_VERSION } from "../constants";
+import { useAiGateway } from "../lib/aiGateway";
 
 const Divider = () => <div className="w-full h-[1px] bg-[#514534]/20 mb-10" />;
 
 export default function PrivacyPolicy() {
+  const { gateway } = useAiGateway();
+  const gatewayName = gateway?.name ?? "our AI gateway";
+
   return (
     <div className="min-h-screen bg-[#0F0E0D] text-[#F5F0E8]">
       <div className="max-w-3xl mx-auto px-6 py-16">
@@ -56,7 +60,7 @@ export default function PrivacyPolicy() {
             <li>• <strong className="text-[#F5F0E8]">Supabase</strong> — Hosts the FilmDuel database, where all the data listed above is stored</li>
             <li>• <strong className="text-[#F5F0E8]">Redis</strong> — Holds the rate-limit counters, keyed by your IP address for requests made before you sign in, until each counter's time window ends (at most one day)</li>
             <li>• <strong className="text-[#F5F0E8]">TMDB</strong> — Movie metadata and poster images. Your browser loads poster images directly from TMDB's image server (image.tmdb.org), so TMDB receives your IP address, your browser's user agent and which posters you view — from which it could infer the films in your duels, rankings and suggestions — along with FilmDuel's site address (not the page you are on)</li>
-            <li>• <strong className="text-[#F5F0E8]">Requesty.ai (LLM gateway)</strong> — Routes AI requests to underlying models (e.g. Google Gemini). Prompts are not stored by Requesty.ai. EU-hosted (Frankfurt). GDPR DPA available on request.</li>
+            <li>• <strong className="text-[#F5F0E8]">{gateway ? `${gateway.name} (LLM gateway)` : "LLM gateway"}</strong>{gateway && ` — ${gateway.summary}`}</li>
             <li>• <strong className="text-[#F5F0E8]">Sentry</strong> — Error tracking and application monitoring. Error reports and performance traces are scrubbed before sending: they exclude request bodies (such as feedback text), sign-in codes and other query strings, cookies, and account names and IDs, but may include the API path requested and your browser's user agent.</li>
           </ul>
         </section>
@@ -98,7 +102,7 @@ export default function PrivacyPolicy() {
           </h2>
           <p className="text-[#d6c4ae] text-sm font-body leading-relaxed mb-4">
             When you use AI-powered features (Watch Suggestions, AI-Curated Tournaments),
-            the following data is sent to Requesty.ai for processing:
+            the following data is sent to {gatewayName} for processing:
           </p>
           <p className="text-[#d6c4ae] text-sm font-body leading-relaxed mb-3">
             <strong className="text-[#F5F0E8]">Watch Suggestions</strong> sends:
@@ -123,7 +127,7 @@ export default function PrivacyPolicy() {
           <p className="text-[#d6c4ae] text-sm font-body leading-relaxed">
             <strong className="text-[#F5F0E8]">Opt-out:</strong> Turn off "AI Suggestions" in
             the settings panel of the desktop navigation at any time. While it is off, nothing is
-            sent to Requesty.ai: Watch Suggestions and AI-Curated Tournaments are unavailable, and
+            sent to {gatewayName}: Watch Suggestions and AI-Curated Tournaments are unavailable, and
             every other FilmDuel feature keeps working. You can turn it back on whenever you like.
             Withdrawing your consent to this policy (see Your Rights) also stops all AI processing.
           </p>
@@ -149,7 +153,7 @@ export default function PrivacyPolicy() {
             You can delete your account at any time through the application settings. Deletion is
             permanent and removes all associated data, including rankings, duels, duel history, and
             tournament history. Error reports already sent to Sentry are not part of deletion.
-            AI requests processed via Requesty.ai are not stored by Requesty.ai; prompt content is discarded after delivery.
+            {gateway?.retention && ` ${gateway.retention}`}
           </p>
         </section>
 

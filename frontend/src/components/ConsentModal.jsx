@@ -2,10 +2,13 @@ import { useState } from "react";
 import { acceptConsent } from "../api";
 import { DeleteAccountControl, DownloadDataLink } from "./AccountActions";
 import { CURRENT_PRIVACY_POLICY_VERSION } from "../constants";
+import { useAiGateway } from "../lib/aiGateway";
 
 export default function ConsentModal({ onAccepted }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const { gateway, error: gatewayError } = useAiGateway();
+  const gatewayName = gateway?.name ?? "the AI gateway";
 
   const handleAccept = async () => {
     setLoading(true);
@@ -34,8 +37,8 @@ export default function ConsentModal({ onAccepted }) {
           <li>• Your account details and OAuth tokens from the service you sign in with, Trakt or SIMKL (tokens stored encrypted)</li>
           <li>• Your watch history and ratings from Trakt or SIMKL</li>
           <li>• Duel choices and ELO rankings</li>
-          <li>• <strong>AI Watch Suggestions</strong> — your top 10 and bottom 5 ranked films (title, year, genres, preference tier), per-genre affinities, total ranked count, and a candidate pool of up to 50 films from the catalog (title, year, genres, community rating) are sent to Requesty.ai</li>
-          <li>• <strong>AI-Curated Tournaments</strong> — candidate films (title, year, genres, preference tier, duel count) plus any theme or filter you enter are sent to Requesty.ai</li>
+          <li>• <strong>AI Watch Suggestions</strong> — your top 10 and bottom 5 ranked films (title, year, genres, preference tier), per-genre affinities, total ranked count, and a candidate pool of up to 50 films from the catalog (title, year, genres, community rating) are sent to {gatewayName}</li>
+          <li>• <strong>AI-Curated Tournaments</strong> — candidate films (title, year, genres, preference tier, duel count) plus any theme or filter you enter are sent to {gatewayName}</li>
           <li>• Raw ELO scores and account identifiers are never transmitted</li>
           <li>• Feedback reports you choose to send, including any screenshot you attach (stored encrypted)</li>
           <li>• Hosting and storage: the app runs on Railway, which logs your IP address; your data is stored in Supabase; rate-limit counters keyed by IP address are kept in Redis</li>
@@ -50,10 +53,15 @@ export default function ConsentModal({ onAccepted }) {
         >
           Read full Privacy Policy →
         </a>
+        {gatewayError && (
+          <p className="text-[#C04A20] text-sm mb-4">
+            Couldn't load the AI processor details. Reload to try again.
+          </p>
+        )}
         {error && <p className="text-[#C04A20] text-sm mb-4">{error}</p>}
         <button
           onClick={handleAccept}
-          disabled={loading}
+          disabled={loading || !gateway}
           className="w-full bg-[#ffbe5b] text-[#442b00] font-headline font-black uppercase py-4 tracking-widest transition-all hover:scale-[1.02] active:scale-95 disabled:opacity-50"
         >
           {loading ? "Saving..." : "I Accept"}

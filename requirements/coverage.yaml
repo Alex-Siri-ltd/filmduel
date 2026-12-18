@@ -381,9 +381,9 @@ coverage:
   notes: IMDB-id dedup asserted.
 - id: FD-054
   status: partial
-  code_paths: [frontend/src/App.jsx, frontend/src/pages/PrivacyPolicy.jsx, frontend/src/components/ConsentModal.jsx, backend/services/suggest.py, backend/services/curator.py]
-  test_paths: [frontend/src/__tests__/App.test.jsx, frontend/src/__tests__/PrivacyPolicy.test.jsx, frontend/src/__tests__/ConsentModal.test.jsx, backend/tests/test_llm_disclosure.py]
-  notes: Policy test omits AI gateway, admin access, watchlist write-back; no-account-identifier asserted for suggestions only.
+  code_paths: [frontend/src/App.jsx, frontend/src/pages/PrivacyPolicy.jsx, frontend/src/components/ConsentModal.jsx, frontend/src/lib/aiGateway.js, backend/routers/privacy.py, backend/config.py, backend/services/suggest.py, backend/services/curator.py]
+  test_paths: [frontend/src/__tests__/App.test.jsx, frontend/src/__tests__/PrivacyPolicy.test.jsx, frontend/src/__tests__/ConsentModal.test.jsx, frontend/src/__tests__/aiGateway.test.js, backend/tests/test_llm_disclosure.py]
+  notes: Policy test omits admin access, watchlist write-back; no-account-identifier asserted for suggestions only.
 - id: FD-057
   status: covered
   code_paths: ['backend/routers/users.py:73-92', 'backend/schemas.py:13-23']

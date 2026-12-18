@@ -1,10 +1,43 @@
 import { render, screen } from "@testing-library/react";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import PrivacyPolicy from "../pages/PrivacyPolicy";
 import { CURRENT_PRIVACY_POLICY_VERSION } from "../constants";
 
+vi.mock("../api", () => ({ getAiGateway: vi.fn() }));
+
+import { getAiGateway } from "../api";
+
 describe("PrivacyPolicy", () => {
+  beforeEach(() => {
+    getAiGateway.mockResolvedValue({ vendor: "requesty", host: "router.requesty.ai" });
+  });
+
+  it("states Requesty's processing terms when that is the configured gateway", async () => {
+    render(
+      <MemoryRouter>
+        <PrivacyPolicy />
+      </MemoryRouter>
+    );
+    const gateway = (await screen.findByText("Requesty.ai (LLM gateway)")).closest("li");
+    expect(gateway).toHaveTextContent(/EU-hosted \(Frankfurt\)\. GDPR DPA available on request\./);
+    expect(screen.getByText(/the following data is sent to Requesty\.ai/)).toBeInTheDocument();
+    expect(screen.getByText(/prompt content is discarded after delivery/)).toBeInTheDocument();
+  });
+
+  // The disclosed processor is the one LLM_BASE_URL points at (#984).
+  it("names OpenRouter, without Requesty's EU claims, when that is the configured gateway", async () => {
+    getAiGateway.mockResolvedValue({ vendor: "openrouter", host: "openrouter.ai" });
+    render(
+      <MemoryRouter>
+        <PrivacyPolicy />
+      </MemoryRouter>
+    );
+    expect(await screen.findByText("OpenRouter (LLM gateway)")).toBeInTheDocument();
+    expect(screen.getByText(/the following data is sent to OpenRouter/)).toBeInTheDocument();
+    expect(screen.queryByText(/Requesty/)).toBeNull();
+    expect(screen.queryByText(/Frankfurt/)).toBeNull();
+  });
   it("renders AI data sharing section with Watch Suggestions and AI-Curated Tournaments headings", () => {
     render(
       <MemoryRouter>
