@@ -44,6 +44,16 @@ Each pair SHALL carry an encrypted token binding the user and the two titles. A 
 - WHEN the duel is submitted
 - THEN the submission is refused with "Invalid pair token"
 
+### Requirement: A pair is recorded at most once
+
+Each served pair token SHALL be accepted for at most one duel. A submission whose token has already been recorded SHALL be refused with "Duel already recorded" and SHALL NOT change any rating, battle count or seen status, so a client that retries after losing the response cannot apply the same duel twice.
+
+#### Scenario: Retry after a lost response
+- GIVEN a duel that was recorded but whose response never reached the client
+- WHEN the client submits the same pair with the same token again
+- THEN the submission is refused with "Duel already recorded"
+- AND the ratings and battle counts are those of a single duel
+
 ### Requirement: Outcomes move titles through their states
 
 A duel SHALL have one of five outcomes. When A or B wins, both titles SHALL be marked seen, both ratings updated and both battle counts incremented. When only one was seen, that one SHALL be marked seen and the other marked not seen unless it already has battles. When neither was seen, each SHALL be marked not seen unless it already has battles. Every outcome SHALL be recorded in the duel history, with ratings before and after for a win.

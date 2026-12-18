@@ -25,6 +25,15 @@ A user with at least 20 ranked titles of the selected media type SHALL receive u
 - WHEN suggestions are stored
 - THEN that pick is dropped
 
+### Requirement: Dismissing suggestions does not bring new ones sooner
+
+Whether suggestions are fresh SHALL be judged by the newest batch generated for the user and media type, dismissed suggestions included, so dismissing cards never triggers a new generation before the 24 hours are up. When every suggestion in a fresh batch has been dismissed, the user SHALL be told they are all caught up instead of receiving new suggestions.
+
+#### Scenario: Dismiss the whole batch
+- GIVEN a user who dismissed all 6 suggestions generated an hour ago
+- WHEN they open suggestions
+- THEN no new suggestions are generated and they are told they are all caught up
+
 ### Requirement: Suggestions explain why there are none
 
 A user with fewer than 20 ranked titles SHALL be told there are not enough; a user with no candidates SHALL be told there are none. With no AI service configured, the suggestions feature SHALL report that it is unavailable.
