@@ -120,7 +120,11 @@ async def _latest_generated_at(
 
 
 async def _create_suggestions(
-    user_id: uuid.UUID, db: AsyncSession, media_type: str = "movie"
+    user_id: uuid.UUID,
+    db: AsyncSession,
+    media_type: str = "movie",
+    *,
+    replacing: list[Suggestion] | None = None,
 ) -> list[Suggestion]:
     """Generate new suggestions via AI and persist them."""
     picks = await generate_suggestions(user_id, db, media_type=media_type)
@@ -128,6 +132,9 @@ async def _create_suggestions(
         return []
 
     now = datetime.now(timezone.utc)
+    for old in replacing or []:
+        old.dismissed_at = now
+
     suggestions = []
     for pick in picks:
         try:
@@ -235,16 +242,17 @@ async def regenerate_suggestions(
     # Non-blocking (AUD-01): the request goes on to an LLM call.
     await enforce_daily_quota(db, REGENERATION_DAILY_QUOTA, uid, nowait=True)
 
-    # Dismiss all existing suggestions
+    # Existing suggestions are dismissed only once replacements exist
     active = await _get_active_suggestions(uid, db, media_type)
-    now = datetime.now(timezone.utc)
-    for s in active:
-        s.dismissed_at = now
 
     try:
-        new_suggestions = await _create_suggestions(uid, db, media_type)
+        new_suggestions = await _create_suggestions(
+            uid, db, media_type, replacing=active
+        )
         if not new_suggestions:
-            return SuggestionsResponse(suggestions=[], status="not_enough_films")
+            if active:
+                return _ready_response(active)
+            return SuggestionsResponse(suggestions=[], status="no_candidates")
         return SuggestionsResponse(
             suggestions=[_build_suggestion_schema(s) for s in new_suggestions],
             status="ready",
