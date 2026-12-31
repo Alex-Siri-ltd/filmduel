@@ -867,6 +867,19 @@ class TestRegenerateReplacement:
         assert resp.status_code == 200
         assert resp.json() == {"suggestions": [], "status": "no_candidates"}
 
+    def test_all_malformed_picks_keep_current_suggestions(self):
+        old = _make_suggestion(self.user.id)
+
+        resp = self._regenerate(
+            picks=[{"movie_id": "not-a-uuid", "reason": "r"}],
+            active_results=[[old], [old]],
+        )
+
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ready"
+        assert [s["id"] for s in resp.json()["suggestions"]] == [str(old.id)]
+        assert old.dismissed_at is None
+
     def test_successful_generation_dismisses_old_suggestions(self):
         old = _make_suggestion(self.user.id)
         new = _make_suggestion(self.user.id)

@@ -132,9 +132,6 @@ async def _create_suggestions(
         return []
 
     now = datetime.now(timezone.utc)
-    for old in replacing or []:
-        old.dismissed_at = now
-
     suggestions = []
     for pick in picks:
         try:
@@ -152,6 +149,11 @@ async def _create_suggestions(
         )
         db.add(s)
         suggestions.append(s)
+
+    # Only a usable replacement may retire the old rows.
+    if suggestions:
+        for old in replacing or []:
+            old.dismissed_at = now
 
     await db.flush()
 
