@@ -193,6 +193,7 @@ async def _expand_from_similar(
             UserMovie.user_id == user_id,
             UserMovie.elo.isnot(None),
             Movie.tmdb_id.isnot(None),
+            Movie.media_type == "movie",
         )
         .order_by(UserMovie.elo.desc())
         .limit(10)
@@ -384,7 +385,9 @@ async def _upsert_film_from_tmdb(
 
     # Check if we already have this movie by tmdb_id
     existing = await db.execute(
-        select(Movie.id, Movie.trakt_id).where(Movie.tmdb_id == tmdb_id)
+        select(Movie.id, Movie.trakt_id).where(
+            Movie.tmdb_id == tmdb_id, Movie.media_type == "movie"
+        )
     )
     row = existing.first()
 
