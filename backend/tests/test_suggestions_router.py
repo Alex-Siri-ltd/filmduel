@@ -1135,11 +1135,12 @@ class TestSyncTraktWatchlistFailures:
     def teardown_method(self):
         app.dependency_overrides.clear()
 
-    def _post_watchlist(self, bg_user_token, add_side_effect=None):
+    def _post_watchlist(self, bg_user_token, add_side_effect=None, media_type="movie"):
         """POST .../watchlist with the background sync's token lookup and Trakt
         call mocked. Returns (resp, mock_ensure_fresh, mock_trakt_cls)."""
         user = _make_user()
         s = _make_suggestion(user.id)
+        s.movie.media_type = media_type
 
         bg_user = MagicMock()
         bg_user.trakt_access_token = bg_user_token
@@ -1204,5 +1205,15 @@ class TestSyncTraktWatchlistFailures:
 
         assert resp.status_code == 200
         assert resp.json()["added_to_watchlist_at"] is not None
-        mock_trakt_cls.return_value.add_to_watchlist.assert_awaited_once_with(42)
+        mock_trakt_cls.return_value.add_to_watchlist.assert_awaited_once_with(42, media_type="movie")
         assert "Failed to sync watchlist to Trakt for movie 42" in caplog.text
+
+    def test_show_is_synced_as_a_show(self):
+        resp, _, mock_trakt_cls = self._post_watchlist(
+            bg_user_token="valid-token", media_type="show"
+        )
+
+        assert resp.status_code == 200
+        mock_trakt_cls.return_value.add_to_watchlist.assert_awaited_once_with(
+            42, media_type="show"
+        )

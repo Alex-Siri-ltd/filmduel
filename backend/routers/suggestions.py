@@ -288,6 +288,7 @@ async def add_to_watchlist(
 
     # Sync to Trakt watchlist in background
     trakt_id = suggestion.movie.trakt_id
+    media_type = suggestion.movie.media_type
     user_id = current_user.id
     settings = get_settings()
 
@@ -305,7 +306,7 @@ async def add_to_watchlist(
             client = TraktClient(
                 client_id=settings.TRAKT_CLIENT_ID, access_token=access_token
             )
-            await client.add_to_watchlist(trakt_id)
+            await client.add_to_watchlist(trakt_id, media_type=media_type)
         except Exception:
             logger.exception("Failed to sync watchlist to Trakt for movie %s", trakt_id)
 
