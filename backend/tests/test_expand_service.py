@@ -9,8 +9,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from sqlalchemy.dialects import postgresql
 
-from backend.services.expand import _expand_from_similar, _expand_pool_inner
+from backend.services.expand import (
+    _expand_from_similar,
+    _expand_pool_inner,
+    _upsert_film_from_tmdb,
+)
 
 TMDB_READ_ACCESS_TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJ0ZXN0In0.sig"
 
@@ -325,3 +330,50 @@ class TestExpandFromSimilar:
         film = upsert.await_args.args[2]
         assert film["tmdb_id"] == 5
         assert film["genres"] == ["action"]
+
+
+class TestTmdbExpansionIsMoviesOnly:
+    """TMDB ids are only unique per media type, so shows must be filtered out."""
+
+    @staticmethod
+    def _assert_filters_to_movies(stmt):
+        compiled = stmt.compile(dialect=postgresql.dialect())
+        assert "movies.media_type = " in str(compiled).split("WHERE", 1)[1]
+        assert "movie" in compiled.params.values()
+
+    @pytest.mark.asyncio
+    async def test_shows_are_not_used_as_seeds(self):
+        top_result = MagicMock()
+        top_result.all.return_value = []
+        db = AsyncMock()
+        db.execute.return_value = top_result
+
+        await _expand_from_similar(
+            db,
+            uuid.uuid4(),
+            MagicMock(TMDB_API_KEY=TMDB_READ_ACCESS_TOKEN),
+            set(),
+            datetime.now(timezone.utc),
+        )
+
+        self._assert_filters_to_movies(db.execute.await_args_list[0].args[0])
+
+    @pytest.mark.asyncio
+    async def test_show_with_same_tmdb_id_is_not_attached(self):
+        existing = MagicMock()
+        existing.first.return_value = None
+        db = AsyncMock()
+        db.execute.return_value = existing
+
+        with patch(
+            "backend.services.expand._lookup_trakt_id",
+            new_callable=AsyncMock,
+            return_value=None,
+        ):
+            added = await _upsert_film_from_tmdb(
+                db, uuid.uuid4(), {"tmdb_id": 5}, MagicMock()
+            )
+
+        assert added is False
+        db.execute.assert_awaited_once()
+        self._assert_filters_to_movies(db.execute.await_args.args[0])

@@ -815,6 +815,87 @@ class TestRegenerateSuggestions:
 
 
 # ---------------------------------------------------------------------------
+# Regenerate replaces the current suggestions only when there is something new
+# ---------------------------------------------------------------------------
+
+
+class TestRegenerateReplacement:
+    def setup_method(self):
+        app.dependency_overrides.clear()
+        self.user = _make_user()
+        mock_db = AsyncMock()
+        mock_db.add = MagicMock()
+        mock_count_result = MagicMock()
+        mock_count_result.scalar.return_value = 0
+        mock_db.execute.return_value = mock_count_result
+        app.dependency_overrides[get_current_user] = lambda: self.user
+        app.dependency_overrides[get_db] = lambda: mock_db
+
+    def teardown_method(self):
+        app.dependency_overrides.clear()
+
+    def _regenerate(self, picks, active_results):
+        with patch(
+            "backend.routers.suggestions.has_enough_ranked",
+            new_callable=AsyncMock,
+            return_value=True,
+        ), patch(
+            "backend.routers.suggestions._get_active_suggestions",
+            new_callable=AsyncMock,
+            side_effect=active_results,
+        ), patch(
+            "backend.routers.suggestions.generate_suggestions",
+            new_callable=AsyncMock,
+            return_value=picks,
+        ):
+            with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
+                return client.post("/api/suggestions/regenerate")
+
+    def test_empty_generation_keeps_current_suggestions(self):
+        old = _make_suggestion(self.user.id)
+
+        resp = self._regenerate(picks=[], active_results=[[old]])
+
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ready"
+        assert [s["id"] for s in resp.json()["suggestions"]] == [str(old.id)]
+        assert old.dismissed_at is None
+
+    def test_empty_generation_with_nothing_current_is_no_candidates(self):
+        resp = self._regenerate(picks=[], active_results=[[]])
+
+        assert resp.status_code == 200
+        assert resp.json() == {"suggestions": [], "status": "no_candidates"}
+
+    def test_all_malformed_picks_keep_current_suggestions(self):
+        old = _make_suggestion(self.user.id)
+
+        resp = self._regenerate(
+            picks=[{"movie_id": "not-a-uuid", "reason": "r"}],
+            active_results=[[old], [old]],
+        )
+
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ready"
+        assert [s["id"] for s in resp.json()["suggestions"]] == [str(old.id)]
+        assert old.dismissed_at is None
+
+    def test_successful_generation_dismisses_old_suggestions(self):
+        old = _make_suggestion(self.user.id)
+        new = _make_suggestion(self.user.id)
+
+        resp = self._regenerate(
+            picks=[{"movie_id": str(new.movie_id), "reason": "r"}],
+            active_results=[[old], [new]],
+        )
+
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ready"
+        assert [s["id"] for s in resp.json()["suggestions"]] == [str(new.id)]
+        assert old.dismissed_at is not None
+
+
+# ---------------------------------------------------------------------------
 # _sync_trakt_watchlist — SELECT FOR UPDATE assertion
 # ---------------------------------------------------------------------------
 
@@ -1135,11 +1216,12 @@ class TestSyncTraktWatchlistFailures:
     def teardown_method(self):
         app.dependency_overrides.clear()
 
-    def _post_watchlist(self, bg_user_token, add_side_effect=None):
+    def _post_watchlist(self, bg_user_token, add_side_effect=None, media_type="movie"):
         """POST .../watchlist with the background sync's token lookup and Trakt
         call mocked. Returns (resp, mock_ensure_fresh, mock_trakt_cls)."""
         user = _make_user()
         s = _make_suggestion(user.id)
+        s.movie.media_type = media_type
 
         bg_user = MagicMock()
         bg_user.trakt_access_token = bg_user_token
@@ -1204,5 +1286,15 @@ class TestSyncTraktWatchlistFailures:
 
         assert resp.status_code == 200
         assert resp.json()["added_to_watchlist_at"] is not None
-        mock_trakt_cls.return_value.add_to_watchlist.assert_awaited_once_with(42)
+        mock_trakt_cls.return_value.add_to_watchlist.assert_awaited_once_with(42, media_type="movie")
         assert "Failed to sync watchlist to Trakt for movie 42" in caplog.text
+
+    def test_show_is_synced_as_a_show(self):
+        resp, _, mock_trakt_cls = self._post_watchlist(
+            bg_user_token="valid-token", media_type="show"
+        )
+
+        assert resp.status_code == 200
+        mock_trakt_cls.return_value.add_to_watchlist.assert_awaited_once_with(
+            42, media_type="show"
+        )

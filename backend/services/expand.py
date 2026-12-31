@@ -193,6 +193,7 @@ async def _expand_from_similar(
             UserMovie.user_id == user_id,
             UserMovie.elo.isnot(None),
             Movie.tmdb_id.isnot(None),
+            Movie.media_type == "movie",
         )
         .order_by(UserMovie.elo.desc())
         .limit(10)
@@ -323,6 +324,26 @@ async def _expand_from_popular_pages(
     return total
 
 
+async def _ensure_user_movie(
+    db: AsyncSession, user_id: uuid.UUID, movie_id: uuid.UUID, now: datetime
+) -> bool:
+    """Add an unseen user_movies row if missing. Returns True if one was created."""
+    stmt = (
+        insert(UserMovie.__table__)
+        .values(
+            user_id=user_id,
+            movie_id=movie_id,
+            seen=None,
+            elo=None,
+            battles=0,
+            updated_at=now,
+        )
+        .on_conflict_do_nothing(index_elements=["user_id", "movie_id"])
+    )
+    result = await db.execute(stmt)
+    return result.rowcount > 0
+
+
 async def _upsert_film_from_trakt(
     db: AsyncSession,
     user_id: uuid.UUID,
@@ -351,22 +372,7 @@ async def _upsert_film_from_trakt(
     if not movie_uuid:
         return False
 
-    um_stmt = (
-        insert(UserMovie.__table__)
-        .values(
-            user_id=user_id,
-            movie_id=movie_uuid,
-            seen=None,
-            elo=None,
-            battles=0,
-            updated_at=now,
-        )
-        .on_conflict_do_nothing(
-            index_elements=["user_id", "movie_id"],
-        )
-    )
-    result = await db.execute(um_stmt)
-    return result.rowcount > 0
+    return await _ensure_user_movie(db, user_id, movie_uuid, now)
 
 
 async def _upsert_film_from_tmdb(
@@ -384,28 +390,15 @@ async def _upsert_film_from_tmdb(
 
     # Check if we already have this movie by tmdb_id
     existing = await db.execute(
-        select(Movie.id, Movie.trakt_id).where(Movie.tmdb_id == tmdb_id)
+        select(Movie.id, Movie.trakt_id).where(
+            Movie.tmdb_id == tmdb_id, Movie.media_type == "movie"
+        )
     )
     row = existing.first()
 
     if row:
         # Movie exists, just ensure user_movie
-        um_stmt = (
-            insert(UserMovie.__table__)
-            .values(
-                user_id=user_id,
-                movie_id=row.id,
-                seen=None,
-                elo=None,
-                battles=0,
-                updated_at=now,
-            )
-            .on_conflict_do_nothing(
-                index_elements=["user_id", "movie_id"],
-            )
-        )
-        result = await db.execute(um_stmt)
-        return result.rowcount > 0
+        return await _ensure_user_movie(db, user_id, row.id, now)
 
     # Need trakt_id — look up via Trakt search API
     trakt_id = await _lookup_trakt_id(tmdb_id, settings)
@@ -430,22 +423,7 @@ async def _upsert_film_from_tmdb(
     if not movie_uuid:
         return False
 
-    um_stmt = (
-        insert(UserMovie.__table__)
-        .values(
-            user_id=user_id,
-            movie_id=movie_uuid,
-            seen=None,
-            elo=None,
-            battles=0,
-            updated_at=now,
-        )
-        .on_conflict_do_nothing(
-            index_elements=["user_id", "movie_id"],
-        )
-    )
-    result = await db.execute(um_stmt)
-    return result.rowcount > 0
+    return await _ensure_user_movie(db, user_id, movie_uuid, now)
 
 
 async def _lookup_trakt_id(tmdb_id: int, settings) -> int | None:

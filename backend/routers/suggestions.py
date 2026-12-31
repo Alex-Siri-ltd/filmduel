@@ -120,7 +120,11 @@ async def _latest_generated_at(
 
 
 async def _create_suggestions(
-    user_id: uuid.UUID, db: AsyncSession, media_type: str = "movie"
+    user_id: uuid.UUID,
+    db: AsyncSession,
+    media_type: str = "movie",
+    *,
+    replacing: list[Suggestion] | None = None,
 ) -> list[Suggestion]:
     """Generate new suggestions via AI and persist them."""
     picks = await generate_suggestions(user_id, db, media_type=media_type)
@@ -145,6 +149,11 @@ async def _create_suggestions(
         )
         db.add(s)
         suggestions.append(s)
+
+    # Only a usable replacement may retire the old rows.
+    if suggestions:
+        for old in replacing or []:
+            old.dismissed_at = now
 
     await db.flush()
 
@@ -235,16 +244,17 @@ async def regenerate_suggestions(
     # Non-blocking (AUD-01): the request goes on to an LLM call.
     await enforce_daily_quota(db, REGENERATION_DAILY_QUOTA, uid, nowait=True)
 
-    # Dismiss all existing suggestions
+    # Existing suggestions are dismissed only once replacements exist
     active = await _get_active_suggestions(uid, db, media_type)
-    now = datetime.now(timezone.utc)
-    for s in active:
-        s.dismissed_at = now
 
     try:
-        new_suggestions = await _create_suggestions(uid, db, media_type)
+        new_suggestions = await _create_suggestions(
+            uid, db, media_type, replacing=active
+        )
         if not new_suggestions:
-            return SuggestionsResponse(suggestions=[], status="not_enough_films")
+            if active:
+                return _ready_response(active)
+            return SuggestionsResponse(suggestions=[], status="no_candidates")
         return SuggestionsResponse(
             suggestions=[_build_suggestion_schema(s) for s in new_suggestions],
             status="ready",
@@ -288,6 +298,7 @@ async def add_to_watchlist(
 
     # Sync to Trakt watchlist in background
     trakt_id = suggestion.movie.trakt_id
+    media_type = suggestion.movie.media_type
     user_id = current_user.id
     settings = get_settings()
 
@@ -305,7 +316,7 @@ async def add_to_watchlist(
             client = TraktClient(
                 client_id=settings.TRAKT_CLIENT_ID, access_token=access_token
             )
-            await client.add_to_watchlist(trakt_id)
+            await client.add_to_watchlist(trakt_id, media_type=media_type)
         except Exception:
             logger.exception("Failed to sync watchlist to Trakt for movie %s", trakt_id)
 
