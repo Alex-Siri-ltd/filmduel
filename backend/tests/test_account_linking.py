@@ -1,0 +1,175 @@
+"""sign_in_user decides which account a provider identity reaches (SEC-01, #684)."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from sqlalchemy import Select
+
+from backend.config import Settings
+from backend.db_models import User
+from backend.services.account_linking import (
+    SIMKL_COLUMNS,
+    TRAKT_COLUMNS,
+    ProviderIdentity,
+    ProviderTokens,
+    sign_in_user,
+)
+
+SETTINGS = Settings(
+    SECRET_KEY="test-secret-key-for-unit-tests!!",
+    TRAKT_CLIENT_ID="",
+    TRAKT_CLIENT_SECRET="",
+    DATABASE_URL="postgresql+asyncpg://localhost/test",
+)
+ALICE = ProviderIdentity(account_id="uuid-alice", username="Alice", slug="alice")
+TOKENS = ProviderTokens(
+    access_token="new-access",
+    refresh_token="new-refresh",
+    expires_at=datetime(2030, 1, 1, tzinfo=timezone.utc),
+)
+
+
+@pytest.fixture(autouse=True)
+def _plain_tokens(monkeypatch):
+    """Keep User rows independent of TOKEN_ENC_KEY."""
+    monkeypatch.setattr("backend.services.token_crypto.encrypt_token", lambda v, **_: v)
+    monkeypatch.setattr(
+        "backend.services.token_crypto.decrypt_and_rotate", lambda v, **_: (v, None)
+    )
+
+
+@pytest.fixture
+def trakt(monkeypatch) -> AsyncMock:
+    """Trakt client used to prove who owns a legacy row's stored token."""
+    client = AsyncMock()
+    monkeypatch.setattr("backend.services.clients.TraktClient", lambda **_: client)
+    return client
+
+
+def _db(*select_rows: User | None) -> AsyncMock:
+    """Session whose SELECTs return `select_rows` in order."""
+    rows = list(select_rows)
+
+    async def execute(stmt):
+        result = MagicMock()
+        if isinstance(stmt, Select):
+            result.scalar_one_or_none.return_value = rows.pop(0)
+        return result
+
+    db = AsyncMock()
+    db.add = MagicMock()
+    db.execute.side_effect = execute
+    return db
+
+
+def _statements(db: AsyncMock) -> list[tuple[str, list]]:
+    compiled = [call.args[0].compile() for call in db.execute.call_args_list]
+    return [(str(c), list(c.params.values())) for c in compiled]
+
+
+def _legacy_row(is_admin: bool = False) -> MagicMock:
+    return MagicMock(
+        id=uuid.uuid4(),
+        is_admin=is_admin,
+        trakt_uuid=None,
+        trakt_user_id="alice",
+        trakt_access_token="stored-access",
+        trakt_refresh_token="",
+    )
+
+
+def _profile(account_id: str) -> dict:
+    return {"user": {"ids": {"uuid": account_id}}}
+
+
+@pytest.mark.asyncio
+async def test_matches_by_immutable_id_and_releases_slug_from_other_rows(trakt):
+    user = User(id=uuid.uuid4(), trakt_uuid="uuid-alice", trakt_user_id="old-slug")
+    db = _db(user)
+
+    assert await sign_in_user(db, TRAKT_COLUMNS, ALICE, TOKENS, SETTINGS) is user
+
+    (lookup, lookup_params), (release, release_params) = _statements(db)
+    assert "WHERE users.trakt_uuid = " in lookup
+    assert lookup_params == ["uuid-alice"]
+    assert release.startswith("UPDATE users SET trakt_user_id=")
+    assert "users.trakt_user_id = " in release
+    assert "users.id != " in release
+    assert release_params == [None, "alice", user.id]
+    assert user.trakt_user_id == "alice"
+    assert user.trakt_username == "Alice"
+    assert user.trakt_access_token == "new-access"
+    assert user.trakt_refresh_token == "new-refresh"
+    assert user.trakt_token_expires_at == TOKENS.expires_at
+    trakt.get_profile.assert_not_called()
+    db.add.assert_not_called()
+    db.flush.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_adopts_legacy_row_whose_own_token_proves_ownership(trakt):
+    trakt.get_profile.return_value = _profile("uuid-alice")
+    legacy = _legacy_row()
+    db = _db(None, legacy)
+
+    assert await sign_in_user(db, TRAKT_COLUMNS, ALICE, TOKENS, SETTINGS) is legacy
+
+    adoption, adoption_params = _statements(db)[1]
+    assert "users.trakt_user_id = " in adoption
+    assert "users.trakt_uuid IS NULL" in adoption
+    assert adoption_params == ["alice"]
+    assert legacy.trakt_uuid == "uuid-alice"
+    db.add.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_admin", "token_owner"),
+    [(False, "uuid-mallory"), (True, "uuid-alice")],
+    ids=["uuid-mismatch", "admin-row"],
+)
+async def test_refused_legacy_row_is_untouched_and_loses_its_slug(trakt, is_admin, token_owner):
+    trakt.get_profile.return_value = _profile(token_owner)
+    legacy = _legacy_row(is_admin=is_admin)
+    db = _db(None, legacy)
+
+    user = await sign_in_user(db, TRAKT_COLUMNS, ALICE, TOKENS, SETTINGS)
+
+    assert user is not legacy
+    db.add.assert_called_once_with(user)
+    assert user.trakt_uuid == "uuid-alice"
+    assert legacy.trakt_uuid is None
+    assert legacy.trakt_access_token == "stored-access"
+    release, release_params = _statements(db)[2]
+    assert release.startswith("UPDATE users SET trakt_user_id=")
+    assert "users.id != " not in release
+    assert release_params == [None, "alice"]
+
+
+@pytest.mark.asyncio
+async def test_creates_account_for_unknown_identity(trakt):
+    db = _db(None, None)
+
+    user = await sign_in_user(db, TRAKT_COLUMNS, ALICE, TOKENS, SETTINGS)
+
+    db.add.assert_called_once_with(user)
+    assert (user.trakt_uuid, user.trakt_user_id) == ("uuid-alice", "alice")
+    assert user.last_seen_at is not None
+    db.flush.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_provider_without_slug_is_matched_by_account_id_only():
+    db = _db(None)
+    bob = ProviderIdentity(account_id="42", username="bob", slug=None)
+
+    user = await sign_in_user(db, SIMKL_COLUMNS, bob, TOKENS, SETTINGS)
+
+    assert len(_statements(db)) == 1
+    assert (user.simkl_user_id, user.simkl_username) == ("42", "bob")
+    assert user.simkl_access_token == "new-access"
+    assert user.trakt_user_id is None

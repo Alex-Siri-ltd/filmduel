@@ -31,6 +31,17 @@ from backend.config import Settings, get_settings
 from backend.rate_limit import limiter
 from backend.db import get_db
 from backend.db_models import User
+from backend.services.account_linking import (
+    SIMKL_COLUMNS,
+    TRAKT_COLUMNS,
+    ProviderColumns,
+    ProviderIdentity,
+    ProviderProfileError,
+    ProviderTokens,
+    parse_simkl_profile,
+    parse_trakt_profile,
+    sign_in_user,
+)
 from backend.services.clients import make_simkl_client, make_trakt_client
 from backend.services.pool import sync_pool_background
 from backend.services.tmdb import backfill_posters_background
@@ -401,46 +412,8 @@ class _OAuthProvider(NamedTuple):
     default_ttl: int
     make_client: Callable[..., TraktClient | SimklClient]
     exchange_kwargs: Callable[[Settings], dict]
-    # Returns (immutable account id, display name, mutable slug or None).
-    extract_user_info: Callable[[dict, dict], tuple[str, str, str | None]]
-    user_id_column: str  # User model attribute to look up by (e.g. "trakt_uuid")
-    # Attribute holding a renamable handle needed for API calls. Never a lookup
-    # key, except to adopt a row created before user_id_column existed (#684).
-    slug_column: str | None
-    user_fields: Callable[[str, str, str | None, str, str, datetime], dict]
-
-
-def _trakt_extract(tokens: dict, profile: dict) -> tuple[str, str, str]:
-    try:
-        user = profile["user"]
-        return str(user["ids"]["uuid"]), user["username"], str(user["ids"]["slug"])
-    except (KeyError, TypeError) as exc:
-        logger.error(
-            "Unexpected Trakt profile response (type=%s, keys=%s)",
-            type(profile).__name__,
-            list(profile.keys()) if isinstance(profile, dict) else "N/A",
-        )
-        raise HTTPException(
-            status_code=502,
-            detail="Unexpected response from Trakt profile API",
-        ) from exc
-
-
-def _simkl_extract(tokens: dict, profile: dict) -> tuple[str, str, None]:
-    try:
-        user_id = str(profile["user"]["ids"]["simkl"])
-        username = profile["user"].get("name", user_id)
-    except (KeyError, TypeError) as exc:
-        logger.error(
-            "Unexpected SIMKL profile response (type=%s, keys=%s)",
-            type(profile).__name__,
-            list(profile.keys()) if isinstance(profile, dict) else "N/A",
-        )
-        raise HTTPException(
-            status_code=502,
-            detail="Unexpected response from SIMKL profile API",
-        ) from exc
-    return user_id, username, None
+    parse_profile: Callable[[dict], ProviderIdentity]
+    columns: ProviderColumns
 
 
 _TRAKT_PROVIDER = _OAuthProvider(
@@ -453,17 +426,8 @@ _TRAKT_PROVIDER = _OAuthProvider(
         "client_secret": s.TRAKT_CLIENT_SECRET,
         "redirect_uri": s.TRAKT_REDIRECT_URI,
     },
-    extract_user_info=_trakt_extract,
-    user_id_column="trakt_uuid",
-    slug_column="trakt_user_id",
-    user_fields=lambda uid, uname, slug, access, refresh, exp: {
-        "trakt_uuid": uid,
-        "trakt_user_id": slug,
-        "trakt_username": uname,
-        "trakt_access_token": access,
-        "trakt_refresh_token": refresh,
-        "trakt_token_expires_at": exp,
-    },
+    parse_profile=parse_trakt_profile,
+    columns=TRAKT_COLUMNS,
 )
 
 _SIMKL_PROVIDER = _OAuthProvider(
@@ -476,79 +440,9 @@ _SIMKL_PROVIDER = _OAuthProvider(
         "client_secret": s.SIMKL_CLIENT_SECRET,
         "redirect_uri": s.SIMKL_REDIRECT_URI,
     },
-    extract_user_info=_simkl_extract,
-    user_id_column="simkl_user_id",
-    slug_column=None,
-    user_fields=lambda uid, uname, _slug, access, refresh, exp: {
-        "simkl_user_id": uid,
-        "simkl_username": uname,
-        "simkl_access_token": access,
-        "simkl_refresh_token": refresh,
-        "simkl_token_expires_at": exp,
-    },
+    parse_profile=parse_simkl_profile,
+    columns=SIMKL_COLUMNS,
 )
-
-
-async def _legacy_row_belongs_to(
-    legacy: User, provider_user_id: str, settings: Settings
-) -> bool:
-    """Prove a pre-#684 row (trakt_uuid IS NULL) belongs to the account logging in.
-
-    Slugs are reusable, so a slug match alone must not transfer the row
-    (SEC-01). The row's own stored access token is used to read
-    /users/settings; the row is adoptable only if that call returns the same
-    immutable uuid as the account now authenticating. One refresh is attempted
-    if the stored access token is rejected. Admin rows are never adoptable.
-    """
-    if legacy.is_admin:
-        logger.warning(
-            "legacy_adoption_refused_admin legacy_user_id=%s", legacy.id
-        )
-        return False
-    if not legacy.trakt_access_token:
-        return False
-
-    async def _uuid_for(access_token: str) -> str | None:
-        client = make_trakt_client(settings, access_token=access_token)
-        try:
-            profile = await client.get_profile()
-        except httpx.HTTPError as exc:
-            logger.info(
-                "legacy_adoption_profile_failed legacy_user_id=%s error=%s",
-                legacy.id,
-                type(exc).__name__,
-            )
-            return None
-        try:
-            return str(profile["user"]["ids"]["uuid"])
-        except (KeyError, TypeError):
-            return None
-
-    found = await _uuid_for(legacy.trakt_access_token)
-
-    if found is None and legacy.trakt_refresh_token:
-        client = make_trakt_client(settings)
-        try:
-            tokens = await client.refresh_token(
-                legacy.trakt_refresh_token,
-                client_secret=settings.TRAKT_CLIENT_SECRET,
-                redirect_uri=settings.TRAKT_REDIRECT_URI,
-            )
-            found = await _uuid_for(tokens["access_token"])
-        except (httpx.HTTPError, KeyError) as exc:
-            logger.info(
-                "legacy_adoption_refresh_failed legacy_user_id=%s error=%s",
-                legacy.id,
-                type(exc).__name__,
-            )
-            found = None
-
-    ok = found is not None and hmac.compare_digest(found, provider_user_id)
-    if not ok:
-        logger.warning(
-            "legacy_adoption_refused_uuid_mismatch legacy_user_id=%s", legacy.id
-        )
-    return ok
 
 
 async def _handle_oauth_callback(
@@ -608,8 +502,13 @@ async def _handle_oauth_callback(
             detail=f"Profile fetch from {provider.name} failed",
         ) from exc
 
-    # Extract provider-specific user info
-    provider_user_id, username, slug = provider.extract_user_info(tokens, profile)
+    try:
+        identity = provider.parse_profile(profile)
+    except ProviderProfileError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Unexpected response from {provider.name} profile API",
+        ) from exc
 
     ttl = tokens.get("expires_in")
     if ttl is None:
@@ -620,49 +519,13 @@ async def _handle_oauth_callback(
         ttl = provider.default_ttl
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
 
-    # Upsert user
-    column = getattr(User, provider.user_id_column)
-    stmt = select(User).where(column == provider_user_id)
-    result = await db.execute(stmt)
-    user = result.scalar_one_or_none()
-
-    if provider.slug_column:
-        slug_col = getattr(User, provider.slug_column)
-        if user is None:
-            # One-time adoption of a row keyed only by slug (#684). A row already
-            # bound to an account id can never be claimed through its slug, and a
-            # uuid-less row is adopted only after its own stored token proves it
-            # belongs to this account (SEC-01): slugs are reusable.
-            result = await db.execute(
-                select(User).where(slug_col == slug, column.is_(None))
-            )
-            candidate = result.scalar_one_or_none()
-            if candidate is not None and await _legacy_row_belongs_to(
-                candidate, provider_user_id, settings
-            ):
-                user = candidate
-        # A renamed account's row may still hold this slug, now someone else's.
-        # Release it so the unique constraint holds and that row stops syncing
-        # the new owner's history; it heals at its owner's next login.
-        others = [User.id != user.id] if user else []
-        await db.execute(
-            update(User)
-            .where(slug_col == slug, *others)
-            .values({provider.slug_column: None})
-        )
-
-    fields = provider.user_fields(
-        provider_user_id, username, slug, access_token, refresh_token, expires_at
+    user = await sign_in_user(
+        db,
+        provider.columns,
+        identity,
+        ProviderTokens(access_token, refresh_token, expires_at),
+        settings,
     )
-    if user:
-        for k, v in fields.items():
-            setattr(user, k, v)
-    else:
-        user = User(**fields)
-        db.add(user)
-    user.last_seen_at = datetime.now(timezone.utc)
-
-    await db.flush()
 
     # Initial import is deferred to consent acceptance (#571); only re-sync users
     # who have already accepted the privacy policy.

@@ -1922,7 +1922,7 @@ class TestPKCE:
         db = self._lookup_db(None, legacy)
 
         with patch(
-            "backend.routers.auth._legacy_row_belongs_to",
+            "backend.services.account_linking._legacy_row_belongs_to",
             new_callable=AsyncMock,
             return_value=True,
         ):
@@ -1949,7 +1949,7 @@ class TestPKCE:
         db = self._lookup_db(None, legacy)
 
         with patch(
-            "backend.routers.auth._legacy_row_belongs_to",
+            "backend.services.account_linking._legacy_row_belongs_to",
             new_callable=AsyncMock,
             return_value=False,
         ):
@@ -1968,7 +1968,7 @@ class TestPKCE:
         legacy.is_admin = True
         legacy.trakt_access_token = "tok"
         settings = MagicMock()
-        from backend.routers.auth import _legacy_row_belongs_to
+        from backend.services.account_linking import _legacy_row_belongs_to
         assert await _legacy_row_belongs_to(legacy, "uuid-alice", settings) is False
 
     @pytest.mark.asyncio
@@ -1981,7 +1981,7 @@ class TestPKCE:
         profile = {"user": {"ids": {"uuid": "uuid-alice"}}}
         with patch("backend.services.clients.TraktClient") as client_cls:
             client_cls.return_value.get_profile = AsyncMock(return_value=profile)
-            from backend.routers.auth import _legacy_row_belongs_to
+            from backend.services.account_linking import _legacy_row_belongs_to
             assert await _legacy_row_belongs_to(legacy, "uuid-alice", settings) is True
             assert await _legacy_row_belongs_to(legacy, "uuid-mallory", settings) is False
 
