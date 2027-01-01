@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db import async_session_factory
 from backend.db_models import User
+from backend.schemas import PoolImportStatus
 from backend.services.pool import SYNC_COOLDOWN, populate_movie_pool
 from backend.services.token_refresh import (
     ensure_fresh_simkl_token,
@@ -30,8 +31,8 @@ def _as_utc(value: datetime) -> datetime:
 
 
 def effective_status(
-    status: str | None, started_at: datetime | None, now: datetime
-) -> str | None:
+    status: PoolImportStatus | None, started_at: datetime | None, now: datetime
+) -> PoolImportStatus | None:
     """Return the user-facing import status, marking stale or unstamped runs failed."""
     if status != "importing":
         return status
@@ -62,7 +63,9 @@ def start_import(user: User, now: datetime) -> None:
     user.pool_import_started_at = now
 
 
-def record_outcome(user_id: uuid.UUID, started_at: datetime, status: str):
+def record_outcome(
+    user_id: uuid.UUID, started_at: datetime, status: PoolImportStatus
+):
     """Build an UPDATE that records status only if started_at still matches this run."""
     # A retry restamps started_at, so a superseded run's outcome matches no row.
     return (
