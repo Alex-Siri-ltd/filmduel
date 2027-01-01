@@ -9,7 +9,7 @@ from sqlalchemy.dialects import postgresql
 
 from backend.db_models import Tournament, TournamentMatch
 from backend.services.curator import CurationError
-from backend.services.ranking import InvalidFilterError
+from backend.services.ranked_films import InvalidFilterError
 from backend.services.tournament import (
     MAX_REGENERATIONS,
     CurationBookkeeping,

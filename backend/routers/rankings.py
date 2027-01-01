@@ -21,7 +21,7 @@ from backend.schemas import (
     RankingsResponse,
     StatsResponse,
 )
-from backend.services.ranking import InvalidFilterError
+from backend.services.ranked_films import InvalidFilterError
 from backend.services.rankings import (
     export_rankings_csv,
     get_elo_ratings,

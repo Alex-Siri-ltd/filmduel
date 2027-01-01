@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from backend.main import app
 from backend.db import get_db
 from backend.routers.auth import get_current_user
-from backend.services.ranking import InvalidFilterError
+from backend.services.ranked_films import InvalidFilterError
 
 
 def _make_user():

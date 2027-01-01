@@ -21,7 +21,7 @@ from backend.rate_limit import record_empty_suggestions
 from backend.services.curator import elo_tier, sanitize_llm_input
 from backend.services.llm import LLMResponseError, chat_completion, parse_json_response
 from backend.services.quota import DailyQuota
-from backend.services.ranking import ranked_user_movies_stmt
+from backend.services.ranked_films import ranked_user_movies_stmt
 
 logger = logging.getLogger(__name__)
 

@@ -26,7 +26,7 @@ def ranked_user_movies_stmt(
         .where(
             UserMovie.user_id == user_id,
             UserMovie.seen.is_(True),
-            UserMovie.battles >= 1,
+            UserMovie.battles > 0,
             UserMovie.elo.isnot(None),
         )
     )

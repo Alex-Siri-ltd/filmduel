@@ -10,7 +10,9 @@ from collections.abc import Iterable
 from typing import Optional
 
 from sqlalchemy import (
+    ColumnElement,
     Float,
+    Select,
     bindparam,
     cast,
     false,
@@ -25,7 +27,7 @@ from sqlalchemy.orm import joinedload
 
 from backend.db_models import Movie, UserMovie
 from backend.services.elo import percentile_rating
-from backend.services.ranking import InvalidFilterError
+from backend.services.ranked_films import InvalidFilterError, ranked_user_movies_stmt
 
 _DECADE_RE = re.compile(r"[0-9]{4}s?")
 
@@ -49,41 +51,27 @@ async def get_user_rankings(
 ) -> tuple[list[UserMovie], int]:
     """Return (ranked user_movies with loaded movies, total count).
 
-    Filters: seen=True, battles>0, media_type, optional genre, optional decade.
+    Filters: ranked films of media_type, optional genre, optional decade.
     Ordered by ELO descending.
     """
-    base_filters = [
-        UserMovie.user_id == user_id,
-        UserMovie.seen.is_(True),
-        UserMovie.battles > 0,
-    ]
-
-    # Always join Movie for media_type filter
-    stmt = (
-        select(UserMovie)
-        .options(joinedload(UserMovie.movie))
-        .join(Movie, UserMovie.movie_id == Movie.id)
-        .where(*base_filters, Movie.media_type == media_type)
-    )
-    count_stmt = (
-        select(func.count())
-        .select_from(UserMovie)
-        .join(Movie, UserMovie.movie_id == Movie.id)
-        .where(*base_filters, Movie.media_type == media_type)
-    )
+    filtered_stmt = ranked_user_movies_stmt(user_id, media_type)
 
     if genre:
-        stmt = stmt.where(Movie.genres.any(genre))
-        count_stmt = count_stmt.where(Movie.genres.any(genre))
+        filtered_stmt = filtered_stmt.where(Movie.genres.any(genre))
 
     if decade:
         decade_start, decade_end = parse_decade(decade)
-        stmt = stmt.where(Movie.year >= decade_start, Movie.year <= decade_end)
-        count_stmt = count_stmt.where(
+        filtered_stmt = filtered_stmt.where(
             Movie.year >= decade_start, Movie.year <= decade_end
         )
 
-    stmt = stmt.order_by(UserMovie.elo.desc()).offset(offset).limit(limit)
+    stmt = (
+        filtered_stmt.options(joinedload(UserMovie.movie))
+        .order_by(UserMovie.elo.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    count_stmt = filtered_stmt.with_only_columns(func.count())
 
     result = await db.execute(stmt)
     user_movies = result.unique().scalars().all()
@@ -111,19 +99,10 @@ async def get_elo_ratings(
     if not probes:
         return {}
 
-    population = (
-        select(
-            UserMovie.elo.label("elo"),
-            literal_column("1").label("weight"),
-            false().label("probe"),
-        )
-        .join(Movie, UserMovie.movie_id == Movie.id)
-        .where(
-            UserMovie.user_id == user_id,
-            UserMovie.seen.is_(True),
-            UserMovie.battles > 0,
-            Movie.media_type == media_type,
-        )
+    population = ranked_user_movies_stmt(user_id, media_type).with_only_columns(
+        UserMovie.elo.label("elo"),
+        literal_column("1").label("weight"),
+        false().label("probe"),
     )
     # Weight-0 probe rows let an ELO outside the population still be ranked.
     probe_rows = select(
@@ -162,6 +141,18 @@ async def get_elo_ratings(
     }
 
 
+async def _first_ranked_movie(
+    db: AsyncSession, ranked_stmt: Select, order_by: ColumnElement[object]
+) -> UserMovie | None:
+    stmt = (
+        ranked_stmt.options(joinedload(UserMovie.movie))
+        .order_by(order_by)
+        .limit(1)
+    )
+    result = await db.execute(stmt)
+    return result.unique().scalars().first()
+
+
 async def get_user_stats(
     db: AsyncSession, user_id: uuid.UUID, media_type: str = "movie"
 ) -> dict:
@@ -170,22 +161,12 @@ async def get_user_stats(
     Returns dict with keys: total_duels, total_movies_ranked, unseen_count,
     average_elo, highest_rated (UserMovie|None), lowest_rated (UserMovie|None).
     """
-    ranked_filters = [
-        UserMovie.user_id == user_id,
-        UserMovie.seen.is_(True),
-        UserMovie.battles > 0,
-        Movie.media_type == media_type,
-    ]
+    ranked_stmt = ranked_user_movies_stmt(user_id, media_type)
 
-    agg_stmt = (
-        select(
-            func.count(UserMovie.id),
-            func.sum(UserMovie.battles),
-            func.avg(UserMovie.elo),
-        )
-        .select_from(UserMovie)
-        .join(Movie, UserMovie.movie_id == Movie.id)
-        .where(*ranked_filters)
+    agg_stmt = ranked_stmt.with_only_columns(
+        func.count(UserMovie.id),
+        func.sum(UserMovie.battles),
+        func.avg(UserMovie.elo),
     )
     agg_result = await db.execute(agg_stmt)
     total_movies, total_battles_sum, avg_elo = agg_result.one()
@@ -212,27 +193,8 @@ async def get_user_stats(
             "lowest_rated": None,
         }
 
-    highest_stmt = (
-        select(UserMovie)
-        .options(joinedload(UserMovie.movie))
-        .join(Movie, UserMovie.movie_id == Movie.id)
-        .where(*ranked_filters)
-        .order_by(UserMovie.elo.desc())
-        .limit(1)
-    )
-    highest_result = await db.execute(highest_stmt)
-    highest_rated = highest_result.unique().scalars().first()
-
-    lowest_stmt = (
-        select(UserMovie)
-        .options(joinedload(UserMovie.movie))
-        .join(Movie, UserMovie.movie_id == Movie.id)
-        .where(*ranked_filters)
-        .order_by(UserMovie.elo.asc())
-        .limit(1)
-    )
-    lowest_result = await db.execute(lowest_stmt)
-    lowest_rated = lowest_result.unique().scalars().first()
+    highest_rated = await _first_ranked_movie(db, ranked_stmt, UserMovie.elo.desc())
+    lowest_rated = await _first_ranked_movie(db, ranked_stmt, UserMovie.elo.asc())
 
     return {
         "total_duels": (total_battles_sum or 0) // 2,
@@ -266,15 +228,8 @@ async def export_rankings_csv(
 ) -> str:
     """Return CSV string content for Letterboxd export."""
     stmt = (
-        select(UserMovie)
+        ranked_user_movies_stmt(user_id, media_type)
         .options(joinedload(UserMovie.movie))
-        .join(Movie, UserMovie.movie_id == Movie.id)
-        .where(
-            UserMovie.user_id == user_id,
-            UserMovie.seen.is_(True),
-            UserMovie.battles > 0,
-            Movie.media_type == media_type,
-        )
         .order_by(UserMovie.elo.desc())
         .limit(10000)  # safety cap — Letterboxd CSV is unrealistic above this count
     )
