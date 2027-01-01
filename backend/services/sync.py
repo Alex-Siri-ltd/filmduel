@@ -1,4 +1,4 @@
-"""Rating sync service — pushes ELO-derived ratings to Trakt and SIMKL."""
+"""Provider sync service — pushes ratings to Trakt and SIMKL, and watchlist adds to Trakt."""
 
 from __future__ import annotations
 
@@ -170,3 +170,26 @@ async def sync_ratings_background(
             "Background rating sync failed for user %s (token refresh or sync error)",
             user_id,
         )
+
+
+async def sync_watchlist_add_background(
+    user_id: uuid.UUID, trakt_id: int, media_type: str
+) -> None:
+    """Fire-and-forget: add one title to the user's Trakt watchlist."""
+    try:
+        async with async_session_factory() as session:
+            user_stmt = select(User).where(User.id == user_id).with_for_update()
+            result = await session.execute(user_stmt)
+            user = result.scalar_one_or_none()
+            if not user or not user.trakt_access_token:
+                return
+            user = await ensure_fresh_token(user, session)
+            await session.commit()
+            access_token = user.trakt_access_token
+        settings = get_settings()
+        client = TraktClient(
+            client_id=settings.TRAKT_CLIENT_ID, access_token=access_token
+        )
+        await client.add_to_watchlist(trakt_id, media_type=media_type)
+    except Exception:
+        logger.exception("Failed to sync watchlist to Trakt for movie %s", trakt_id)

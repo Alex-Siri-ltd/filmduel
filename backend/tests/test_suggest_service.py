@@ -25,6 +25,7 @@ from backend.services.suggest import (
     elo_tier,
     generate_suggestions,
     has_enough_ranked,
+    select_valid_picks,
 )
 
 
@@ -253,6 +254,37 @@ class TestReasonTruncation:
             result = await generate_suggestions(uuid.uuid4(), AsyncMock())
 
         assert result == []
+
+
+class TestSelectValidPicks:
+    MOVIE_IDS = {trakt_id: f"movie-{trakt_id}" for trakt_id in range(1, 10)}
+
+    def test_boolean_trakt_id_is_malformed(self):
+        """True == 1, so a loose check would resolve it to candidate 1."""
+        assert select_valid_picks([{"trakt_id": True}], self.MOVIE_IDS) == ([], 0)
+
+    def test_unknown_id_is_well_formed_but_not_usable(self):
+        picks = [{"trakt_id": 999, "reason": "a"}, {"trakt_id": 2, "reason": "b"}]
+
+        assert select_valid_picks(picks, self.MOVIE_IDS) == (
+            [{"movie_id": "movie-2", "reason": "b"}],
+            2,
+        )
+
+    def test_missing_reason_gets_the_default(self):
+        assert select_valid_picks([{"trakt_id": 1}], self.MOVIE_IDS) == (
+            [{"movie_id": "movie-1", "reason": "Recommended for you."}],
+            1,
+        )
+
+    def test_keeps_the_first_six_usable_picks(self):
+        picks = [{"trakt_id": i, "reason": "r"} for i in (999, 1, 2, 3, 4, 5, 6, 7, 8)]
+
+        usable, _ = select_valid_picks(picks, self.MOVIE_IDS)
+
+        assert [pick["movie_id"] for pick in usable] == [
+            "movie-1", "movie-2", "movie-3", "movie-4", "movie-5", "movie-6",
+        ]
 
 
 class TestHasEnoughRanked:
