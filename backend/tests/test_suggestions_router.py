@@ -329,6 +329,13 @@ class TestGetSuggestionsGeneration:
         mock_create.assert_not_awaited()
         self.mock_lock.assert_not_awaited()
 
+    def test_all_dismissed_fresh_batch_without_spa_header(self):
+        now = datetime.now(timezone.utc)
+        resp, _ = self._get(active=[], latest=now - timedelta(hours=1), headers={})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"suggestions": [], "status": "all_dismissed"}
+
     def test_generation_in_flight_returns_429_without_generating(self):
         resp, mock_create = self._get(active=[], latest=None, lock=False)
 
