@@ -35,10 +35,10 @@ from backend.db_models import User
 from backend.rate_limit import limiter
 from backend.routers.auth import CURRENT_PRIVACY_POLICY_VERSION, get_current_user
 from backend.services.data_export import FEEDBACK_SCREENSHOT_PATH
-from backend.routers.users import (
-    _effective_pool_import_status,
-    _record_pool_import_outcome,
-    _run_pool_import,
+from backend.services.pool_import import (
+    effective_status,
+    record_outcome,
+    run_pool_import,
 )
 
 
@@ -540,13 +540,16 @@ class TestRunPoolImport:
         session.get.return_value = user
 
         with (
-            patch("backend.routers.users.async_session_factory", _session_factory(session)),
             patch(
-                "backend.routers.users._force_pool_sync",
+                "backend.services.pool_import.async_session_factory",
+                _session_factory(session),
+            ),
+            patch(
+                "backend.services.pool_import.force_pool_sync",
                 new=AsyncMock(return_value=(user, complete)),
             ),
         ):
-            await _run_pool_import(user.id, self.STARTED_AT)
+            await run_pool_import(user.id, self.STARTED_AT)
 
         params = self._recorded(session)
         assert params["pool_import_status"] == status
@@ -560,13 +563,16 @@ class TestRunPoolImport:
         session.get.return_value = user
 
         with (
-            patch("backend.routers.users.async_session_factory", _session_factory(session)),
             patch(
-                "backend.routers.users._force_pool_sync",
+                "backend.services.pool_import.async_session_factory",
+                _session_factory(session),
+            ),
+            patch(
+                "backend.services.pool_import.force_pool_sync",
                 new=AsyncMock(side_effect=httpx.ReadTimeout("slow")),
             ),
         ):
-            await _run_pool_import(user.id, self.STARTED_AT)
+            await run_pool_import(user.id, self.STARTED_AT)
 
         params = self._recorded(session)
         assert params["pool_import_status"] == "failed"
@@ -593,11 +599,11 @@ class TestRecordPoolImportOutcome:
         users_session.add(user)
         users_session.commit()
 
-        users_session.execute(_record_pool_import_outcome(user.id, first_started, "failed"))
+        users_session.execute(record_outcome(user.id, first_started, "failed"))
         users_session.refresh(user)
         assert user.pool_import_status == "importing"
 
-        users_session.execute(_record_pool_import_outcome(user.id, retry_started, "complete"))
+        users_session.execute(record_outcome(user.id, retry_started, "complete"))
         users_session.refresh(user)
         assert user.pool_import_status == "complete"
 
@@ -611,16 +617,37 @@ class TestEffectivePoolImportStatus:
 
     def test_fresh_import_is_importing(self):
         user = self._user("importing", timedelta(minutes=1))
-        assert _effective_pool_import_status(user) == "importing"
+        assert (
+            effective_status(
+                user.pool_import_status,
+                user.pool_import_started_at,
+                datetime.now(timezone.utc),
+            )
+            == "importing"
+        )
 
     def test_stale_import_is_failed(self):
         user = self._user("importing", timedelta(minutes=21))
-        assert _effective_pool_import_status(user) == "failed"
+        assert (
+            effective_status(
+                user.pool_import_status,
+                user.pool_import_started_at,
+                datetime.now(timezone.utc),
+            )
+            == "failed"
+        )
 
     def test_final_states_pass_through(self):
         for status in ("complete", "failed", None):
             user = self._user(status, timedelta(days=1))
-            assert _effective_pool_import_status(user) == status
+            assert (
+                effective_status(
+                    user.pool_import_status,
+                    user.pool_import_started_at,
+                    datetime.now(timezone.utc),
+                )
+                == status
+            )
 
 
 class TestRetryPoolImport:
@@ -634,7 +661,7 @@ class TestRetryPoolImport:
         app.dependency_overrides[get_current_user] = lambda: user
         app.dependency_overrides[get_db] = lambda: db
         with patch(
-            "backend.routers.users._run_pool_import", new_callable=AsyncMock
+            "backend.routers.users.run_pool_import", new_callable=AsyncMock
         ) as mock_job, patch("backend.routers.users.backfill_posters_background"):
             with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
                 resp = client.post("/api/me/pool-import")

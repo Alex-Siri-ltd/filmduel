@@ -1,7 +1,8 @@
-"""Tests for backend.services.token_refresh — Trakt token-refresh gating and execution."""
+"""Tests for backend.services.token_refresh — Trakt and SIMKL token refresh."""
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -9,7 +10,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from backend.config import Settings
-from backend.services.token_refresh import ensure_fresh_token, trakt_token_needs_refresh
+from backend.services.token_refresh import (
+    ensure_fresh_simkl_token,
+    ensure_fresh_token,
+    trakt_token_needs_refresh,
+)
 
 
 def _make_settings(**overrides) -> Settings:
@@ -165,3 +170,56 @@ async def test_ensure_fresh_token_keeps_old_refresh_token_when_response_omits_on
     assert user.last_seen_at.tzinfo is not None
     assert before - timedelta(seconds=5) <= user.last_seen_at <= after + timedelta(seconds=5)
     db.flush.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# ensure_fresh_simkl_token
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "expires_at, access_token, expects_warning",
+    [
+        pytest.param(None, "tok", False, id="no-expiry"),
+        pytest.param(
+            datetime.now(timezone.utc) + timedelta(minutes=30),
+            None,
+            False,
+            id="no-token",
+        ),
+        pytest.param(
+            datetime.now(timezone.utc) + timedelta(hours=2),
+            "tok",
+            False,
+            id="aware-2h-future",
+        ),
+        pytest.param(
+            datetime.now(timezone.utc) + timedelta(minutes=30),
+            "tok",
+            True,
+            id="aware-30m-future-warns",
+        ),
+        pytest.param(
+            datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=30),
+            "tok",
+            True,
+            id="naive-30m-future-warns",
+        ),
+    ],
+)
+async def test_ensure_fresh_simkl_token(
+    expires_at, access_token, expects_warning, caplog
+):
+    user = SimpleNamespace(
+        id="user-1",
+        simkl_token_expires_at=expires_at,
+        simkl_access_token=access_token,
+    )
+    db = AsyncMock()
+
+    with caplog.at_level(logging.WARNING, logger="backend.services.token_refresh"):
+        result = await ensure_fresh_simkl_token(user, db)
+
+    assert result is user
+    assert bool(caplog.records) is expects_warning

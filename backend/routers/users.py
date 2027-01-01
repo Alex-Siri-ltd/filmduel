@@ -6,7 +6,7 @@ import base64
 import binascii
 import logging
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from fastapi import (
     APIRouter,
@@ -18,18 +18,16 @@ from fastapi import (
     Response,
 )
 from fastapi.responses import JSONResponse
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
-from backend.db import async_session_factory, get_db
+from backend.db import get_db
 from backend.rate_limit import limiter
 from backend.db_models import FeedbackReport, User, UserMovie
 from backend.routers.auth import (
     CURRENT_PRIVACY_POLICY_VERSION,
     delete_session_cookie,
-    ensure_fresh_token,
-    ensure_fresh_simkl_token,
     get_current_user,
     has_current_consent,
     require_consent,
@@ -42,7 +40,13 @@ from backend.schemas import (
 )
 from backend.services.data_export import FEEDBACK_SCREENSHOT_PATH, export_user_data
 from backend.services.feedback import FEEDBACK_CAP_WINDOW, safe_decrypt_screenshot
-from backend.services.pool import SYNC_COOLDOWN, populate_movie_pool
+from backend.services.pool_import import (
+    effective_status,
+    force_pool_sync,
+    run_pool_import,
+    should_start_on_consent,
+    start_import,
+)
 from backend.services.tmdb import backfill_posters_background
 from backend.services.trakt import TraktClient
 from backend.services.simkl import SimklClient
@@ -50,24 +54,6 @@ from backend.services.simkl import SimklClient
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["users"])
-
-# An import still "importing" after this long is reported as failed: its process
-# died (e.g. a deploy restart). Must exceed the worst case of every provider
-# fetch exhausting its retries (~13 minutes).
-POOL_IMPORT_STALE_AFTER = timedelta(minutes=20)
-
-
-def _effective_pool_import_status(user: User) -> str | None:
-    if user.pool_import_status != "importing":
-        return user.pool_import_status
-    started = user.pool_import_started_at
-    if started is None:
-        return "failed"
-    if started.tzinfo is None:
-        started = started.replace(tzinfo=timezone.utc)
-    if datetime.now(timezone.utc) - started > POOL_IMPORT_STALE_AFTER:
-        return "failed"
-    return "importing"
 
 
 def _build_user_response(user: User) -> UserResponse:
@@ -81,7 +67,11 @@ def _build_user_response(user: User) -> UserResponse:
         use_ai_features=user.use_ai_features,
         privacy_policy_accepted=has_current_consent(user),
         privacy_policy_version=user.privacy_policy_version,
-        pool_import_status=_effective_pool_import_status(user),
+        pool_import_status=effective_status(
+            user.pool_import_status,
+            user.pool_import_started_at,
+            datetime.now(timezone.utc),
+        ),
     )
 
 
@@ -111,69 +101,6 @@ async def update_settings(
     return _build_user_response(current_user)
 
 
-async def _force_pool_sync(user: User, db: AsyncSession) -> tuple[User, bool]:
-    """Refresh provider tokens, then run a pool sync that bypasses the 1-hour cooldown.
-
-    The bool is False when some provider fetch failed after retries.
-    """
-    if user.trakt_access_token:
-        user = await ensure_fresh_token(user, db)
-    if user.simkl_access_token:
-        user = await ensure_fresh_simkl_token(user, db)
-
-    complete = await populate_movie_pool(user, db, force=True)
-    return user, complete
-
-
-def _pool_import_started_recently(user: User) -> bool:
-    started = user.pool_import_started_at
-    if started is None:
-        return False
-    if started.tzinfo is None:
-        started = started.replace(tzinfo=timezone.utc)
-    return datetime.now(timezone.utc) - started < SYNC_COOLDOWN
-
-
-def _start_pool_import(user: User) -> None:
-    user.pool_import_status = "importing"
-    user.pool_import_started_at = datetime.now(timezone.utc)
-
-
-def _record_pool_import_outcome(user_id: uuid.UUID, started_at: datetime, status: str):
-    # A retry restamps started_at, so a superseded run's outcome matches no row.
-    return (
-        update(User)
-        .where(User.id == user_id, User.pool_import_started_at == started_at)
-        .values(pool_import_status=status)
-    )
-
-
-async def _run_pool_import(user_id: uuid.UUID, started_at: datetime) -> None:
-    """Background provider import that records its outcome in pool_import_status."""
-    try:
-        async with async_session_factory() as session:
-            user = await session.get(User, user_id)
-            if user is None:
-                return
-            user, complete = await _force_pool_sync(user, session)
-            await session.execute(
-                _record_pool_import_outcome(
-                    user_id, started_at, "complete" if complete else "failed"
-                )
-            )
-            await session.commit()
-            return
-    except Exception:
-        logger.exception("Pool import failed for user %s", user_id)
-
-    try:
-        async with async_session_factory() as session:
-            await session.execute(_record_pool_import_outcome(user_id, started_at, "failed"))
-            await session.commit()
-    except Exception:
-        logger.exception("Could not mark pool import failed for user %s", user_id)
-
-
 @router.post("/api/me/consent", response_model=UserResponse)
 @limiter.limit("10/minute")
 async def accept_consent(
@@ -195,21 +122,24 @@ async def accept_consent(
             status_code=400,
             detail=f"Unrecognized policy version. Expected '{CURRENT_PRIVACY_POLICY_VERSION}'.",
         )
-    start_import = not current_user.privacy_policy_accepted and not (
-        _pool_import_started_recently(current_user)
+    now = datetime.now(timezone.utc)
+    should_start = should_start_on_consent(
+        current_user.privacy_policy_accepted,
+        current_user.pool_import_started_at,
+        now,
     )
     current_user.privacy_policy_accepted = True
-    current_user.privacy_policy_accepted_at = datetime.now(timezone.utc)
+    current_user.privacy_policy_accepted_at = now
     current_user.privacy_policy_version = CURRENT_PRIVACY_POLICY_VERSION
-    if start_import:
-        _start_pool_import(current_user)
+    if should_start:
+        start_import(current_user, now)
     await db.commit()
 
-    if start_import:
+    if should_start:
         # Initial library import is deferred from the OAuth callback to here so no
         # provider data is ingested before consent is recorded (#571).
         background_tasks.add_task(
-            _run_pool_import, current_user.id, current_user.pool_import_started_at
+            run_pool_import, current_user.id, current_user.pool_import_started_at
         )
         background_tasks.add_task(backfill_posters_background)
 
@@ -248,13 +178,21 @@ async def retry_pool_import(
 
     A no-op while an import is still running.
     """
-    if _effective_pool_import_status(current_user) == "importing":
+    now = datetime.now(timezone.utc)
+    if (
+        effective_status(
+            current_user.pool_import_status,
+            current_user.pool_import_started_at,
+            now,
+        )
+        == "importing"
+    ):
         return _build_user_response(current_user)
 
-    _start_pool_import(current_user)
+    start_import(current_user, now)
     await db.commit()
     background_tasks.add_task(
-        _run_pool_import, current_user.id, current_user.pool_import_started_at
+        run_pool_import, current_user.id, current_user.pool_import_started_at
     )
     background_tasks.add_task(backfill_posters_background)
     return _build_user_response(current_user)
@@ -472,7 +410,7 @@ async def sync_providers(
         .where(UserMovie.user_id == current_user.id)
     ) or 0
 
-    current_user, _ = await _force_pool_sync(current_user, db)
+    current_user, _ = await force_pool_sync(current_user, db)
     await db.commit()
 
     # Count movies after sync
