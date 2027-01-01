@@ -2,7 +2,6 @@
 
 import csv
 import io
-import re
 import uuid
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
@@ -10,7 +9,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from backend.services.ranked_films import InvalidFilterError
+from backend.db_models import UserMovie
+from backend.services import rankings as rankings_service
+from backend.services.ranked_films import InvalidFilterError, ranked_user_movies_stmt
 from backend.services.rankings import (
     FORMULA_TRIGGER_CHARS,
     export_rankings_csv,
@@ -406,29 +407,39 @@ def test_sanitize_csv_cell_empty():
 # --- shared ranked-film conditions across rankings queries ---
 
 
-def _bound_param(compiled, pattern: str):
-    match = re.search(pattern, str(compiled))
-    assert match is not None, f"Missing {pattern!r} in:\n{compiled}"
-    return compiled.params[match.group(1)]
-
-
-def _assert_ranked_film_conditions(stmt, uid: uuid.UUID, media_type: str):
-    compiled = stmt.compile(dialect=postgresql.dialect())
-    sql = str(compiled)
-    assert "JOIN movies ON user_movies.movie_id = movies.id" in sql
-    assert "user_movies.seen IS true" in sql
-    assert "user_movies.elo IS NOT NULL" in sql
-    assert _bound_param(compiled, r"user_movies\.user_id = %\((\w+)\)s") == uid
-    assert _bound_param(compiled, r"user_movies\.battles > %\((\w+)\)s") == 0
-    assert _bound_param(compiled, r"movies\.media_type = %\((\w+)\)s") == media_type
-    return compiled
-
-
 @pytest.mark.asyncio
-async def test_all_rankings_queries_use_shared_ranked_film_conditions():
-    """Page, total, stats, CSV export and rating population share the ranked-film filter."""
+async def test_all_rankings_queries_use_shared_ranked_film_conditions(monkeypatch):
+    """Page, total, stats, CSV export and rating population derive from ranked_user_movies_stmt."""
     uid = uuid.uuid4()
     media_type = "show"
+
+    base_compiled = ranked_user_movies_stmt(uid, media_type).compile(
+        dialect=postgresql.dialect()
+    )
+    base_sql = str(base_compiled)
+    base_params = list(base_compiled.params.values())
+    assert "JOIN movies ON user_movies.movie_id = movies.id" in base_sql
+    assert "user_movies.seen IS true" in base_sql
+    assert "user_movies.battles > " in base_sql
+    assert "user_movies.elo IS NOT NULL" in base_sql
+    assert "movies.media_type = " in base_sql
+    assert uid in base_params
+    assert 0 in base_params
+    assert media_type in base_params
+
+    # Tag the shared builder with a marker so any hand-inlined query fails.
+    marker = uuid.uuid4()
+    monkeypatch.setattr(
+        rankings_service,
+        "ranked_user_movies_stmt",
+        lambda *args, **kwargs: ranked_user_movies_stmt(*args, **kwargs).where(
+            UserMovie.id == marker
+        ),
+    )
+
+    def _compile(stmt):
+        compiled = stmt.compile(dialect=postgresql.dialect())
+        return str(compiled), list(compiled.params.values())
 
     # 1. Rankings page and its total (with genre + decade filters applied to both)
     page_result = MagicMock()
@@ -447,12 +458,19 @@ async def test_all_rankings_queries_use_shared_ranked_film_conditions():
     )
     page_stmt, total_stmt = [call.args[0] for call in rankings_db.execute.await_args_list]
     for stmt in (page_stmt, total_stmt):
-        compiled = _assert_ranked_film_conditions(stmt, uid, media_type)
-        assert _bound_param(compiled, r"%\((\w+)\)s = ANY \(movies\.genres\)") == "Drama"
-        assert _bound_param(compiled, r"movies\.year >= %\((\w+)\)s") == 1990
-        assert _bound_param(compiled, r"movies\.year <= %\((\w+)\)s") == 1999
-    assert "ORDER BY user_movies.elo DESC" in str(page_stmt.compile(dialect=postgresql.dialect()))
-    total_sql = str(total_stmt.compile(dialect=postgresql.dialect()))
+        sql, params = _compile(stmt)
+        assert marker in params
+        assert uid in params
+        assert media_type in params
+        assert "= ANY (movies.genres)" in sql
+        assert "Drama" in params
+        assert "movies.year >=" in sql
+        assert "movies.year <=" in sql
+        assert 1990 in params
+        assert 1999 in params
+    page_sql, _ = _compile(page_stmt)
+    total_sql, _ = _compile(total_stmt)
+    assert "ORDER BY user_movies.elo DESC" in page_sql
     assert total_sql.startswith("SELECT count(*)")
     assert "LIMIT" not in total_sql
     assert "OFFSET" not in total_sql
@@ -470,10 +488,15 @@ async def test_all_rankings_queries_use_shared_ranked_film_conditions():
         call.args[0] for call in stats_db.execute.await_args_list
     ]
     for stmt in (agg_stmt, highest_stmt, lowest_stmt):
-        _assert_ranked_film_conditions(stmt, uid, media_type)
-    assert "ORDER BY user_movies.elo DESC" in str(highest_stmt.compile(dialect=postgresql.dialect()))
-    assert "ORDER BY user_movies.elo ASC" in str(lowest_stmt.compile(dialect=postgresql.dialect()))
-    assert "user_movies.seen IS false" in str(unseen_stmt.compile(dialect=postgresql.dialect()))
+        _, params = _compile(stmt)
+        assert marker in params
+        assert uid in params
+        assert media_type in params
+    assert "ORDER BY user_movies.elo DESC" in _compile(highest_stmt)[0]
+    assert "ORDER BY user_movies.elo ASC" in _compile(lowest_stmt)[0]
+    unseen_sql, unseen_params = _compile(unseen_stmt)
+    assert "user_movies.seen IS false" in unseen_sql
+    assert marker not in unseen_params
 
     # 3. CSV export
     export_rows_result = MagicMock()
@@ -486,7 +509,10 @@ async def test_all_rankings_queries_use_shared_ranked_film_conditions():
     export_db.execute.side_effect = [export_rows_result, export_ratings_result]
     await export_rankings_csv(export_db, uid, media_type=media_type)
     export_stmt = export_db.execute.await_args_list[0].args[0]
-    _assert_ranked_film_conditions(export_stmt, uid, media_type)
+    _, export_params = _compile(export_stmt)
+    assert marker in export_params
+    assert uid in export_params
+    assert media_type in export_params
 
     # 4. Rating population
     ratings_result = MagicMock()
@@ -495,4 +521,7 @@ async def test_all_rankings_queries_use_shared_ranked_film_conditions():
     ratings_db.execute.return_value = ratings_result
     await get_elo_ratings(ratings_db, uid, [1100.0], media_type=media_type)
     ratings_stmt = ratings_db.execute.await_args_list[0].args[0]
-    _assert_ranked_film_conditions(ratings_stmt, uid, media_type)
+    _, ratings_params = _compile(ratings_stmt)
+    assert marker in ratings_params
+    assert uid in ratings_params
+    assert media_type in ratings_params
