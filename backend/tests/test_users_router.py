@@ -650,6 +650,41 @@ class TestEffectivePoolImportStatus:
             )
 
 
+class TestMePoolImportStatus:
+    def setup_method(self):
+        app.dependency_overrides.clear()
+
+    def teardown_method(self):
+        app.dependency_overrides.clear()
+
+    def _get_me(self, user):
+        app.dependency_overrides[get_current_user] = lambda: user
+        with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
+            return client.get("/api/me")
+
+    def test_stale_import_is_reported_as_failed(self):
+        user = _make_user()
+        user.use_ai_features = True
+        user.pool_import_status = "importing"
+        user.pool_import_started_at = datetime.now(timezone.utc) - timedelta(minutes=21)
+
+        resp = self._get_me(user)
+
+        assert resp.status_code == 200
+        assert resp.json()["pool_import_status"] == "failed"
+
+    def test_fresh_import_is_reported_as_importing(self):
+        user = _make_user()
+        user.use_ai_features = True
+        user.pool_import_status = "importing"
+        user.pool_import_started_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+
+        resp = self._get_me(user)
+
+        assert resp.status_code == 200
+        assert resp.json()["pool_import_status"] == "importing"
+
+
 class TestRetryPoolImport:
     def setup_method(self):
         app.dependency_overrides.clear()
@@ -694,3 +729,19 @@ class TestRetryPoolImport:
         assert resp.json()["pool_import_status"] == "importing"
         db.commit.assert_not_awaited()
         mock_job.assert_not_awaited()
+
+    def test_stale_import_is_restarted(self):
+        user = _make_user()
+        user.use_ai_features = True
+        user.pool_import_status = "importing"
+        stale_started_at = datetime.now(timezone.utc) - timedelta(minutes=21)
+        user.pool_import_started_at = stale_started_at
+        db = AsyncMock()
+
+        resp, mock_job = self._post(user, db)
+
+        assert resp.status_code == 200
+        assert resp.json()["pool_import_status"] == "importing"
+        assert user.pool_import_started_at > stale_started_at
+        db.commit.assert_awaited_once()
+        mock_job.assert_awaited_once_with(user.id, user.pool_import_started_at)
