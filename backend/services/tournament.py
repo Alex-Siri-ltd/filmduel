@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -15,6 +14,12 @@ from sqlalchemy.orm import joinedload
 
 from backend.db_models import Movie, Tournament, TournamentMatch, UserMovie
 from backend.schemas import FilterType
+from backend.services.bracket import (
+    _num_rounds,
+    generate_seeded_bracket as generate_seeded_bracket,
+    next_slot,
+    plan_bracket,
+)
 from backend.services.curator import CurationError, curate_tournament
 from backend.services.duel import apply_elo_result, lock_user_movie_pair
 from backend.services.quota import DailyQuota
@@ -238,42 +243,6 @@ def progress_label(tournament: Tournament) -> str:
     return f"Round {last_round} \u2014 0/0 matches played"
 
 
-def generate_seeded_bracket(n: int) -> list[tuple[int, int]]:
-    """Generate standard tournament seeding for n participants.
-
-    Returns list of (seed_a, seed_b) tuples for round 1.
-    Seeds are 1-indexed.
-    """
-    if n == 2:
-        return [(1, 2)]
-    if n == 4:
-        return [(1, 4), (2, 3)]
-    if n == 8:
-        return [(1, 8), (4, 5), (2, 7), (3, 6)]
-    if n == 16:
-        return [
-            (1, 16),
-            (8, 9),
-            (4, 13),
-            (5, 12),
-            (2, 15),
-            (7, 10),
-            (3, 14),
-            (6, 11),
-        ]
-    if n == 32:
-        top = generate_seeded_bracket(16)
-        return [(a, 33 - a) for a, _ in top] + [(b, 33 - b) for _, b in top]
-    if n == 64:
-        top = generate_seeded_bracket(32)
-        return [(a, 65 - a) for a, _ in top] + [(b, 65 - b) for _, b in top]
-    raise ValueError(f"Unsupported bracket size: {n}")
-
-
-def _num_rounds(bracket_size: int) -> int:
-    return int(math.log2(bracket_size))
-
-
 # ── DB-dependent service functions ───────────────────────────────────
 
 
@@ -367,119 +336,37 @@ async def create_tournament_bracket(
 ) -> None:
     """Create all bracket matches for a tournament.
 
-    Creates round 1 matches (with bye handling), empty matches for
-    subsequent rounds, and propagates bye winners into round 2.
+    Plans round 1 matches (with bye handling), subsequent rounds, and round-2
+    bye propagation in memory, then persists every match in a single flush.
     """
-    actual_films = len(seeded_films)
-    if actual_films * 2 < bracket_size:
-        raise ValueError(
-            f"Bracket size {bracket_size} needs at least {bracket_size // 2} films, "
-            f"got {actual_films}"
-        )
-    num_byes = bracket_size - actual_films
-    pairings = generate_seeded_bracket(bracket_size)
-    num_rounds = _num_rounds(bracket_size)
+    planned = plan_bracket(bracket_size, [film.movie_id for film in seeded_films])
+    num_byes = sum(1 for match in planned if match.is_bye)
     now = datetime.now(timezone.utc)
 
     logger.info(
         "bracket_created tournament_id=%s bracket_size=%d num_films=%d num_byes=%d num_rounds=%d",
         tournament_id,
         bracket_size,
-        actual_films,
+        len(seeded_films),
         num_byes,
-        num_rounds,
+        _num_rounds(bracket_size),
     )
 
-    # Round 1 matches with seeded pairings (including byes)
-    for position, (seed_a, seed_b) in enumerate(pairings):
-        has_a = seed_a <= actual_films
-        has_b = seed_b <= actual_films
-
-        if has_a and has_b:
-            match = TournamentMatch(
+    for match in planned:
+        db.add(
+            TournamentMatch(
                 tournament_id=tournament_id,
-                round=1,
-                position=position,
-                movie_a_id=seeded_films[seed_a - 1].movie_id,
-                movie_b_id=seeded_films[seed_b - 1].movie_id,
+                round=match.round,
+                position=match.position,
+                movie_a_id=match.movie_a_id,
+                movie_b_id=match.movie_b_id,
+                winner_movie_id=match.winner_movie_id,
+                is_bye=match.is_bye,
+                played_at=now if match.is_bye else None,
             )
-        elif has_a and not has_b:
-            match = TournamentMatch(
-                tournament_id=tournament_id,
-                round=1,
-                position=position,
-                movie_a_id=seeded_films[seed_a - 1].movie_id,
-                movie_b_id=None,
-                winner_movie_id=seeded_films[seed_a - 1].movie_id,
-                is_bye=True,
-                played_at=now,
-            )
-        elif has_b and not has_a:
-            match = TournamentMatch(
-                tournament_id=tournament_id,
-                round=1,
-                position=position,
-                movie_a_id=seeded_films[seed_b - 1].movie_id,
-                movie_b_id=None,
-                winner_movie_id=seeded_films[seed_b - 1].movie_id,
-                is_bye=True,
-                played_at=now,
-            )
-        else:
-            match = TournamentMatch(
-                tournament_id=tournament_id,
-                round=1,
-                position=position,
-            )
-        db.add(match)
-
-    # Empty matches for subsequent rounds
-    for round_num in range(2, num_rounds + 1):
-        matches_in_round = bracket_size // (2**round_num)
-        for position in range(matches_in_round):
-            match = TournamentMatch(
-                tournament_id=tournament_id,
-                round=round_num,
-                position=position,
-            )
-            db.add(match)
+        )
 
     await db.flush()
-
-    # Propagate bye winners to round 2 slots
-    if num_byes > 0:
-        r1_stmt = select(TournamentMatch).where(
-            TournamentMatch.tournament_id == tournament_id,
-            TournamentMatch.round == 1,
-            TournamentMatch.is_bye.is_(True),
-        )
-        r1_result = await db.execute(r1_stmt)
-        bye_matches = r1_result.scalars().all()
-
-        for bye_match in bye_matches:
-            next_pos = bye_match.position // 2
-            next_round_stmt = select(TournamentMatch).where(
-                TournamentMatch.tournament_id == tournament_id,
-                TournamentMatch.round == 2,
-                TournamentMatch.position == next_pos,
-            )
-            next_match_obj = (await db.execute(next_round_stmt)).scalar_one()
-            _advance_winner_to_next_round(
-                next_match_obj, bye_match.winner_movie_id, bye_match.position
-            )
-
-        await db.flush()
-
-
-def _advance_winner_to_next_round(
-    next_match: TournamentMatch,
-    winner_movie_id: uuid.UUID,
-    current_position: int,
-) -> None:
-    if current_position % 2 == 0:
-        next_match.movie_a_id = winner_movie_id
-    else:
-        next_match.movie_b_id = winner_movie_id
 
 
 def validate_match(
@@ -505,6 +392,64 @@ def validate_match(
     return match.movie_b_id if winner_id == match.movie_a_id else match.movie_a_id
 
 
+async def _advance_or_crown(
+    db: AsyncSession,
+    tournament_id: uuid.UUID,
+    bracket_size: int,
+    match_obj: TournamentMatch,
+    winner_id: uuid.UUID,
+    now: datetime,
+) -> None:
+    num_rounds = _num_rounds(bracket_size)
+
+    if match_obj.round < num_rounds:
+        next_round, next_pos, side = next_slot(match_obj.round, match_obj.position)
+        next_match = (
+            await db.execute(
+                select(TournamentMatch).where(
+                    TournamentMatch.tournament_id == tournament_id,
+                    TournamentMatch.round == next_round,
+                    TournamentMatch.position == next_pos,
+                )
+            )
+        ).scalar_one()
+        if side == "a":
+            next_match.movie_a_id = winner_id
+        else:
+            next_match.movie_b_id = winner_id
+    elif match_obj.round == num_rounds:
+        t = (
+            await db.execute(select(Tournament).where(Tournament.id == tournament_id))
+        ).scalar_one()
+        t.champion_movie_id = winner_id
+        t.status = "completed"
+        t.completed_at = now
+        logger.debug(
+            "champion_crowned tournament_id=%s champion=%s", tournament_id, winner_id
+        )
+
+
+async def _rate_and_link_duel(
+    db: AsyncSession,
+    match_obj: TournamentMatch,
+    user_id: uuid.UUID,
+    winner_id: uuid.UUID,
+    loser_id: uuid.UUID,
+) -> tuple[float, float]:
+    um_w, um_l = await lock_user_movie_pair(db, user_id, winner_id, loser_id)
+
+    duel = await apply_elo_result(
+        db, user_id, winner_id, loser_id, um_w, um_l, "tournament"
+    )
+    duel.pair_type = "ranked_vs_ranked"
+    await db.flush()
+
+    match_obj.duel_id = duel.id
+    await db.flush()
+
+    return um_w.elo, um_l.elo
+
+
 async def record_match_winner(
     db: AsyncSession,
     tournament_id: uuid.UUID,
@@ -519,8 +464,8 @@ async def record_match_winner(
     All on the caller's session — no background tasks, no connection pool issues.
     Frontend does optimistic updates so the user doesn't wait.
 
-    Returns the winner's and loser's new ELO ratings as plain ints, which the
-    caller uses to schedule the provider rating sync on a fresh session.
+    Returns the winner's and loser's new ELO ratings, which the caller uses to
+    schedule the provider rating sync on a fresh session.
     """
     now = datetime.now(timezone.utc)
 
@@ -545,43 +490,5 @@ async def record_match_winner(
         match_obj.round,
     )
 
-    round_num = match_obj.round
-    num_rounds = _num_rounds(bracket_size)
-
-    if round_num < num_rounds:
-        next_pos = match_obj.position // 2
-        next_match = (
-            await db.execute(
-                select(TournamentMatch).where(
-                    TournamentMatch.tournament_id == tournament_id,
-                    TournamentMatch.round == round_num + 1,
-                    TournamentMatch.position == next_pos,
-                )
-            )
-        ).scalar_one()
-        _advance_winner_to_next_round(next_match, winner_id, match_obj.position)
-
-    if round_num == num_rounds:
-        t = (
-            await db.execute(select(Tournament).where(Tournament.id == tournament_id))
-        ).scalar_one()
-        t.champion_movie_id = winner_id
-        t.status = "completed"
-        t.completed_at = now
-        logger.debug(
-            "champion_crowned tournament_id=%s champion=%s", tournament_id, winner_id
-        )
-
-    # ELO update + duel record (same session, 2 extra queries)
-    um_w, um_l = await lock_user_movie_pair(db, user_id, winner_id, loser_id)
-
-    duel = await apply_elo_result(
-        db, user_id, winner_id, loser_id, um_w, um_l, "tournament"
-    )
-    duel.pair_type = "ranked_vs_ranked"
-    await db.flush()
-
-    match_obj.duel_id = duel.id
-    await db.flush()
-
-    return um_w.elo, um_l.elo
+    await _advance_or_crown(db, tournament_id, bracket_size, match_obj, winner_id, now)
+    return await _rate_and_link_duel(db, match_obj, user_id, winner_id, loser_id)
