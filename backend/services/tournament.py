@@ -23,7 +23,7 @@ from backend.services.bracket import (
 from backend.services.curator import CurationError, curate_tournament
 from backend.services.duel import apply_elo_result, lock_user_movie_pair
 from backend.services.quota import DailyQuota
-from backend.services.ranking import InvalidFilterError, ranked_user_movies_stmt
+from backend.services.ranked_films import InvalidFilterError, ranked_user_movies_stmt
 
 logger = logging.getLogger(__name__)
 

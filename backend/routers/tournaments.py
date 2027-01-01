@@ -27,7 +27,7 @@ from backend.schemas import (
     TournamentMatchSchema,
     TournamentSchema,
 )
-from backend.services.ranking import InvalidFilterError, ranked_user_movies_stmt
+from backend.services.ranked_films import InvalidFilterError, ranked_user_movies_stmt
 from backend.services.curator import CurationError
 from backend.services.quota import enforce_daily_quota
 from backend.services.tournament import (
