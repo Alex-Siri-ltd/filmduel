@@ -48,7 +48,7 @@ from backend.services.tmdb import backfill_posters_background
 from backend.services.trakt import TraktClient
 from backend.services.token_refresh import (  # noqa: F401
     TRAKT_TOKEN_DEFAULT_TTL_SECONDS,
-    ensure_fresh_token,  # re-exported for routers/users.py
+    ensure_fresh_token,  # re-exported for tests/test_auth.py
 )
 from backend.services.simkl import SimklClient
 from backend.utils.cookies import (
@@ -333,20 +333,6 @@ def require_ai_consent(user: User = Depends(get_current_user)) -> User:
             status_code=403,
             detail="AI features are disabled. Enable them in settings to use this feature.",
         )
-    return user
-
-
-async def ensure_fresh_simkl_token(user: User, db: AsyncSession) -> User:
-    """Check SIMKL token expiry. SIMKL may not support refresh — log warning."""
-    if not user.simkl_token_expires_at or not user.simkl_access_token:
-        return user
-    now = datetime.now(timezone.utc)
-    expires_at = user.simkl_token_expires_at
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    if expires_at - now > timedelta(hours=1):
-        return user
-    logger.warning("SIMKL token near expiry for user %s", user.id)
     return user
 
 

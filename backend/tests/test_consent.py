@@ -61,7 +61,7 @@ def test_accept_consent_correct_version():
     app.dependency_overrides[get_current_user] = lambda: fake_user
     app.dependency_overrides[get_db] = lambda: mock_db
 
-    with patch("backend.routers.users._run_pool_import", new_callable=AsyncMock):
+    with patch("backend.routers.users.run_pool_import", new_callable=AsyncMock):
         with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
             resp = client.post(
                 "/api/me/consent",
@@ -109,7 +109,7 @@ def test_accept_consent_idempotent():
     app.dependency_overrides[get_db] = lambda: mock_db
 
     with patch(
-        "backend.routers.users._run_pool_import", new_callable=AsyncMock
+        "backend.routers.users.run_pool_import", new_callable=AsyncMock
     ) as mock_job:
         with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
             resp1 = client.post(

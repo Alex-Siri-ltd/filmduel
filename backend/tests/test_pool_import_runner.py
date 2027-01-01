@@ -1,6 +1,6 @@
-"""Tests for the pool-import background job helpers in backend/routers/users.py.
+"""Tests for the pool-import background job helpers in backend/services/pool_import.py.
 
-Covers `_force_pool_sync`, `_run_pool_import`, and `_effective_pool_import_status`
+Covers `force_pool_sync`, `run_pool_import`, and `effective_status`
 with assertions that backend/tests/test_users_router.py's existing
 TestRunPoolImport / TestRecordPoolImportOutcome / TestEffectivePoolImportStatus
 classes do not make (provider-dispatch details, multi-session failure
@@ -10,22 +10,21 @@ fallbacks, and naive-datetime / missing-started_at edge cases).
 from __future__ import annotations
 
 import logging
-import types
 import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.routers.users import (
-    _effective_pool_import_status,
-    _force_pool_sync,
-    _run_pool_import,
+from backend.services.pool_import import (
+    effective_status,
+    force_pool_sync,
+    run_pool_import,
 )
 
 
 # ---------------------------------------------------------------------------
-# _force_pool_sync — provider dispatch
+# force_pool_sync — provider dispatch
 # ---------------------------------------------------------------------------
 
 
@@ -36,7 +35,7 @@ class TestForcePoolSync:
         user.trakt_access_token = "enc"
         user.simkl_access_token = None
         refreshed = MagicMock()
-        # _force_pool_sync re-checks simkl_access_token on the *returned*
+        # force_pool_sync re-checks simkl_access_token on the *returned*
         # user (which becomes `refreshed` after the trakt refresh), so this
         # must be falsy too or the simkl branch would spuriously fire.
         refreshed.simkl_access_token = None
@@ -44,19 +43,19 @@ class TestForcePoolSync:
 
         with (
             patch(
-                "backend.routers.users.ensure_fresh_token",
+                "backend.services.pool_import.ensure_fresh_token",
                 new=AsyncMock(return_value=refreshed),
             ) as mock_trakt_refresh,
             patch(
-                "backend.routers.users.ensure_fresh_simkl_token",
+                "backend.services.pool_import.ensure_fresh_simkl_token",
                 new=AsyncMock(),
             ) as mock_simkl_refresh,
             patch(
-                "backend.routers.users.populate_movie_pool",
+                "backend.services.pool_import.populate_movie_pool",
                 new=AsyncMock(return_value=True),
             ) as mock_pool,
         ):
-            result = await _force_pool_sync(user, db)
+            result = await force_pool_sync(user, db)
 
         mock_trakt_refresh.assert_awaited_once_with(user, db)
         mock_simkl_refresh.assert_not_awaited()
@@ -72,19 +71,19 @@ class TestForcePoolSync:
 
         with (
             patch(
-                "backend.routers.users.ensure_fresh_token",
+                "backend.services.pool_import.ensure_fresh_token",
                 new=AsyncMock(),
             ) as mock_trakt_refresh,
             patch(
-                "backend.routers.users.ensure_fresh_simkl_token",
+                "backend.services.pool_import.ensure_fresh_simkl_token",
                 new=AsyncMock(return_value=user),
             ) as mock_simkl_refresh,
             patch(
-                "backend.routers.users.populate_movie_pool",
+                "backend.services.pool_import.populate_movie_pool",
                 new=AsyncMock(return_value=False),
             ) as mock_pool,
         ):
-            result = await _force_pool_sync(user, db)
+            result = await force_pool_sync(user, db)
 
         mock_trakt_refresh.assert_not_awaited()
         mock_simkl_refresh.assert_awaited_once_with(user, db)
@@ -100,19 +99,19 @@ class TestForcePoolSync:
 
         with (
             patch(
-                "backend.routers.users.ensure_fresh_token",
+                "backend.services.pool_import.ensure_fresh_token",
                 new=AsyncMock(),
             ) as mock_trakt_refresh,
             patch(
-                "backend.routers.users.ensure_fresh_simkl_token",
+                "backend.services.pool_import.ensure_fresh_simkl_token",
                 new=AsyncMock(),
             ) as mock_simkl_refresh,
             patch(
-                "backend.routers.users.populate_movie_pool",
+                "backend.services.pool_import.populate_movie_pool",
                 new=AsyncMock(return_value=True),
             ) as mock_pool,
         ):
-            result = await _force_pool_sync(user, db)
+            result = await force_pool_sync(user, db)
 
         mock_trakt_refresh.assert_not_awaited()
         mock_simkl_refresh.assert_not_awaited()
@@ -121,7 +120,7 @@ class TestForcePoolSync:
 
 
 # ---------------------------------------------------------------------------
-# _run_pool_import — session-factory test helper
+# run_pool_import — session-factory test helper
 # ---------------------------------------------------------------------------
 
 
@@ -148,7 +147,7 @@ def _recorded_params(session):
 
 
 # ---------------------------------------------------------------------------
-# _run_pool_import — records the outcome of a successful sync
+# run_pool_import — records the outcome of a successful sync
 # ---------------------------------------------------------------------------
 
 
@@ -167,13 +166,13 @@ class TestRunPoolImportRecordsOutcome:
         factory = _session_factory(session)
 
         with (
-            patch("backend.routers.users.async_session_factory", factory),
+            patch("backend.services.pool_import.async_session_factory", factory),
             patch(
-                "backend.routers.users._force_pool_sync",
+                "backend.services.pool_import.force_pool_sync",
                 new=AsyncMock(return_value=(user, True)),
             ),
         ):
-            await _run_pool_import(user_id, self.STARTED_AT)
+            await run_pool_import(user_id, self.STARTED_AT)
 
         stmt = session.execute.await_args.args[0]
         params = stmt.compile().params
@@ -195,13 +194,13 @@ class TestRunPoolImportRecordsOutcome:
         factory = _session_factory(session)
 
         with (
-            patch("backend.routers.users.async_session_factory", factory),
+            patch("backend.services.pool_import.async_session_factory", factory),
             patch(
-                "backend.routers.users._force_pool_sync",
+                "backend.services.pool_import.force_pool_sync",
                 new=AsyncMock(return_value=(user, False)),
             ),
         ):
-            await _run_pool_import(user_id, self.STARTED_AT)
+            await run_pool_import(user_id, self.STARTED_AT)
 
         stmt = session.execute.await_args.args[0]
         params = stmt.compile().params
@@ -213,7 +212,7 @@ class TestRunPoolImportRecordsOutcome:
 
 
 # ---------------------------------------------------------------------------
-# _run_pool_import — failure paths
+# run_pool_import — failure paths
 # ---------------------------------------------------------------------------
 
 
@@ -239,14 +238,14 @@ class TestRunPoolImportFailurePaths:
         factory = _session_factory(session1, session2)
 
         with (
-            patch("backend.routers.users.async_session_factory", factory),
+            patch("backend.services.pool_import.async_session_factory", factory),
             patch(
-                "backend.routers.users._force_pool_sync",
+                "backend.services.pool_import.force_pool_sync",
                 new=AsyncMock(side_effect=RuntimeError("boom")),
             ),
-            caplog.at_level(logging.ERROR, logger="backend.routers.users"),
+            caplog.at_level(logging.ERROR, logger="backend.services.pool_import"),
         ):
-            await _run_pool_import(user_id, self.STARTED_AT)
+            await run_pool_import(user_id, self.STARTED_AT)
 
         stmt = session2.execute.await_args.args[0]
         params = stmt.compile().params
@@ -266,13 +265,13 @@ class TestRunPoolImportFailurePaths:
         factory = _session_factory(session)
 
         with (
-            patch("backend.routers.users.async_session_factory", factory),
+            patch("backend.services.pool_import.async_session_factory", factory),
             patch(
-                "backend.routers.users._force_pool_sync",
+                "backend.services.pool_import.force_pool_sync",
                 new=AsyncMock(),
             ) as mock_force_sync,
         ):
-            await _run_pool_import(user_id, self.STARTED_AT)
+            await run_pool_import(user_id, self.STARTED_AT)
 
         mock_force_sync.assert_not_awaited()
         session.execute.assert_not_awaited()
@@ -295,20 +294,20 @@ class TestRunPoolImportFailurePaths:
         factory = _session_factory(session1, session2)
 
         with (
-            patch("backend.routers.users.async_session_factory", factory),
+            patch("backend.services.pool_import.async_session_factory", factory),
             patch(
-                "backend.routers.users._force_pool_sync",
+                "backend.services.pool_import.force_pool_sync",
                 new=AsyncMock(side_effect=RuntimeError("boom")),
             ),
-            caplog.at_level(logging.ERROR, logger="backend.routers.users"),
+            caplog.at_level(logging.ERROR, logger="backend.services.pool_import"),
         ):
-            await _run_pool_import(user_id, self.STARTED_AT)
+            await run_pool_import(user_id, self.STARTED_AT)
 
         assert "Could not mark pool import failed" in caplog.text
 
 
 # ---------------------------------------------------------------------------
-# _effective_pool_import_status — staleness and naive datetimes
+# effective_status — staleness and naive datetimes
 # ---------------------------------------------------------------------------
 
 
@@ -330,17 +329,11 @@ class TestEffectivePoolImportStatusNaiveDatetimes:
     def test_importing_status_with_various_started_at(
         self, started_ago, aware, expected
     ):
+        now = datetime.now(timezone.utc)
         if started_ago is None:
             started_at = None
         else:
-            now = datetime.now(timezone.utc)
-            if not aware:
-                now = now.replace(tzinfo=None)
-            started_at = now - started_ago
+            ref = now if aware else now.replace(tzinfo=None)
+            started_at = ref - started_ago
 
-        user = types.SimpleNamespace(
-            pool_import_status="importing",
-            pool_import_started_at=started_at,
-        )
-
-        assert _effective_pool_import_status(user) == expected
+        assert effective_status("importing", started_at, now) == expected

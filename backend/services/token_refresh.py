@@ -1,4 +1,4 @@
-"""Trakt access-token refresh, shared by every router that calls Trakt."""
+"""Provider access-token refresh, shared by services and routers."""
 
 from __future__ import annotations
 
@@ -57,4 +57,18 @@ async def ensure_fresh_token(user: User, db: AsyncSession) -> User:
     user.last_seen_at = now
     await db.flush()
 
+    return user
+
+
+async def ensure_fresh_simkl_token(user: User, db: AsyncSession) -> User:
+    """Check SIMKL token expiry. SIMKL may not support refresh — log warning."""
+    if not user.simkl_token_expires_at or not user.simkl_access_token:
+        return user
+    now = datetime.now(timezone.utc)
+    expires_at = user.simkl_token_expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at - now > timedelta(hours=1):
+        return user
+    logger.warning("SIMKL token near expiry for user %s", user.id)
     return user

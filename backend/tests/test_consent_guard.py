@@ -652,7 +652,7 @@ class TestDataCollectionConsentGuard:
         self._install(user)
 
         with patch(
-            "backend.routers.users._force_pool_sync", new_callable=AsyncMock
+            "backend.routers.users.force_pool_sync", new_callable=AsyncMock
         ) as mock_sync:
             with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
                 resp = client.post("/api/sync")
@@ -666,7 +666,7 @@ class TestDataCollectionConsentGuard:
         self._install(user)
 
         with patch(
-            "backend.routers.users._run_pool_import", new_callable=AsyncMock
+            "backend.routers.users.run_pool_import", new_callable=AsyncMock
         ) as mock_job:
             with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
                 resp = client.post("/api/me/pool-import")
@@ -797,7 +797,7 @@ class TestDataCollectionConsentGuard:
         self._install(user, mock_db)
 
         with patch(
-            "backend.routers.users._force_pool_sync",
+            "backend.routers.users.force_pool_sync",
             new_callable=AsyncMock,
             return_value=(user, True),
         ) as mock_sync:

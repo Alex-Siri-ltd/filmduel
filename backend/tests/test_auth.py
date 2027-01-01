@@ -52,12 +52,12 @@ from backend.services.token_refresh import (
 )
 from backend.routers.users import (
     CURRENT_PRIVACY_POLICY_VERSION,
-    _run_pool_import,
     accept_consent,
     update_settings,
     withdraw_consent,
 )
 from backend.services.pool import sync_pool_background
+from backend.services.pool_import import run_pool_import
 from backend.services.tmdb import backfill_posters_background
 from starlette.background import BackgroundTasks as BG
 
@@ -1038,7 +1038,7 @@ class TestAcceptConsent:
         user = self._make_user()
         db = AsyncMock()
 
-        with patch("backend.routers.users._force_pool_sync", new_callable=AsyncMock):
+        with patch("backend.routers.users.force_pool_sync", new_callable=AsyncMock):
             result = await accept_consent(
                 body=ConsentAccept(version=CURRENT_PRIVACY_POLICY_VERSION),
                 request=_make_starlette_request(),
@@ -1061,7 +1061,7 @@ class TestAcceptConsent:
         user = self._make_user()
         db = AsyncMock()
 
-        with patch("backend.routers.users._force_pool_sync", new_callable=AsyncMock):
+        with patch("backend.routers.users.force_pool_sync", new_callable=AsyncMock):
             result = await accept_consent(
                 body=ConsentAccept(version=CURRENT_PRIVACY_POLICY_VERSION),
                 request=_make_starlette_request(),
@@ -1104,7 +1104,7 @@ class TestAcceptConsent:
         bg = BG()
 
         with patch(
-            "backend.routers.users._force_pool_sync", new_callable=AsyncMock
+            "backend.routers.users.force_pool_sync", new_callable=AsyncMock
         ) as mock_sync:
             result = await accept_consent(
                 body=ConsentAccept(version=CURRENT_PRIVACY_POLICY_VERSION),
@@ -1120,7 +1120,7 @@ class TestAcceptConsent:
         assert user.pool_import_started_at is not None
         assert result.privacy_policy_accepted is True
         assert result.pool_import_status == "importing"
-        assert [t.func for t in bg.tasks] == [_run_pool_import, backfill_posters_background]
+        assert [t.func for t in bg.tasks] == [run_pool_import, backfill_posters_background]
         assert bg.tasks[0].args == (user.id, user.pool_import_started_at)
 
     @pytest.mark.asyncio
@@ -1153,7 +1153,7 @@ class TestAcceptConsent:
         )
 
         assert result.privacy_policy_accepted is True
-        assert [t.func for t in bg.tasks] == [_run_pool_import, backfill_posters_background]
+        assert [t.func for t in bg.tasks] == [run_pool_import, backfill_posters_background]
 
     @pytest.mark.asyncio
     async def test_reconsent_within_hour_of_last_import_waits(self, monkeypatch):
@@ -1193,7 +1193,7 @@ class TestAcceptConsent:
         )
 
         assert user.pool_import_status == "importing"
-        assert [t.func for t in bg.tasks] == [_run_pool_import, backfill_posters_background]
+        assert [t.func for t in bg.tasks] == [run_pool_import, backfill_posters_background]
 
     @pytest.mark.asyncio
     async def test_reconsent_does_not_resync(self, monkeypatch):
@@ -1204,7 +1204,7 @@ class TestAcceptConsent:
         bg = BG()
 
         with patch(
-            "backend.routers.users._force_pool_sync", new_callable=AsyncMock
+            "backend.routers.users.force_pool_sync", new_callable=AsyncMock
         ) as mock_sync:
             result = await accept_consent(
                 body=ConsentAccept(version=CURRENT_PRIVACY_POLICY_VERSION),

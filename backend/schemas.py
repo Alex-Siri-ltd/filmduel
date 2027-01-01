@@ -10,6 +10,9 @@ from uuid import UUID
 from pydantic import BaseModel, Field, model_validator
 
 
+PoolImportStatus = Literal["importing", "complete", "failed"]
+
+
 class UserResponse(BaseModel):
     id: str
     trakt_username: Optional[str] = None
@@ -20,7 +23,7 @@ class UserResponse(BaseModel):
     use_ai_features: bool = True
     privacy_policy_accepted: bool
     privacy_policy_version: Optional[str] = None
-    pool_import_status: Optional[Literal["importing", "complete", "failed"]] = None
+    pool_import_status: Optional[PoolImportStatus] = None
 
 
 class UserSettingsUpdate(BaseModel):
