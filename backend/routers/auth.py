@@ -48,7 +48,7 @@ from backend.services.tmdb import backfill_posters_background
 from backend.services.trakt import TraktClient
 from backend.services.token_refresh import (  # noqa: F401
     TRAKT_TOKEN_DEFAULT_TTL_SECONDS,
-    ensure_fresh_token,  # re-exported for routers/users.py and routers/suggestions.py
+    ensure_fresh_token,  # re-exported for routers/users.py
 )
 from backend.services.simkl import SimklClient
 from backend.utils.cookies import (

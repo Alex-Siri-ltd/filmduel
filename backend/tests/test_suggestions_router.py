@@ -86,19 +86,19 @@ class TestGetSuggestions:
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._get_active_suggestions",
+            "backend.services.suggestion_batches._get_active_suggestions",
             new_callable=AsyncMock,
             return_value=[],
         ), patch(
-            "backend.routers.suggestions._latest_generated_at",
+            "backend.services.suggestion_batches._latest_generated_at",
             new_callable=AsyncMock,
             return_value=None,
         ), patch(
-            "backend.routers.suggestions.try_acquire_xact_lock",
+            "backend.services.suggestion_batches.try_acquire_xact_lock",
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._create_suggestions",
+            "backend.services.suggestion_batches._create_suggestions",
             new_callable=AsyncMock,
             side_effect=LLMNotConfiguredError("LLM_API_KEY not configured"),
         ), patch("backend.main.sentry_sdk.capture_exception") as mock_capture:
@@ -123,15 +123,15 @@ class TestGetSuggestions:
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._latest_generated_at",
+            "backend.services.suggestion_batches._latest_generated_at",
             new_callable=AsyncMock,
             return_value=None,
         ), patch(
-            "backend.routers.suggestions.try_acquire_xact_lock",
+            "backend.services.suggestion_batches.try_acquire_xact_lock",
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._create_suggestions",
+            "backend.services.suggestion_batches._create_suggestions",
             new_callable=AsyncMock,
             side_effect=LLMBusyError("busy"),
         ), patch("backend.main.sentry_sdk.capture_exception") as mock_capture:
@@ -160,15 +160,15 @@ class TestGetSuggestions:
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._get_active_suggestions",
+            "backend.services.suggestion_batches._get_active_suggestions",
             new_callable=AsyncMock,
             return_value=[],
         ), patch(
-            "backend.routers.suggestions._latest_generated_at",
+            "backend.services.suggestion_batches._latest_generated_at",
             new_callable=AsyncMock,
             return_value=None,
         ), patch(
-            "backend.routers.suggestions.try_acquire_xact_lock",
+            "backend.services.suggestion_batches.try_acquire_xact_lock",
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
@@ -244,19 +244,19 @@ class TestGetSuggestionsGeneration:
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._get_active_suggestions",
+            "backend.services.suggestion_batches._get_active_suggestions",
             new_callable=AsyncMock,
             return_value=active,
         ), patch(
-            "backend.routers.suggestions._latest_generated_at",
+            "backend.services.suggestion_batches._latest_generated_at",
             new_callable=AsyncMock,
             **latest_kwargs,
         ), patch(
-            "backend.routers.suggestions.try_acquire_xact_lock",
+            "backend.services.suggestion_batches.try_acquire_xact_lock",
             new_callable=AsyncMock,
             return_value=lock,
         ) as self.mock_lock, patch(
-            "backend.routers.suggestions._create_suggestions",
+            "backend.services.suggestion_batches._create_suggestions",
             new_callable=AsyncMock,
             return_value=created if created is not None else [MagicMock()],
         ) as mock_create, patch(
@@ -374,17 +374,17 @@ class TestGetSuggestionsGeneration:
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._get_active_suggestions",
+            "backend.services.suggestion_batches._get_active_suggestions",
             side_effect=committed_after_first_read([], [MagicMock()]),
         ), patch(
-            "backend.routers.suggestions._latest_generated_at",
+            "backend.services.suggestion_batches._latest_generated_at",
             side_effect=committed_after_first_read(None, fresh),
         ), patch(
-            "backend.routers.suggestions.try_acquire_xact_lock",
+            "backend.services.suggestion_batches.try_acquire_xact_lock",
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._create_suggestions",
+            "backend.services.suggestion_batches._create_suggestions",
             new_callable=AsyncMock,
         ) as mock_create, patch(
             "backend.routers.suggestions._build_suggestion_schema",
@@ -432,15 +432,15 @@ class TestGetSuggestionsEmptyCooldown:
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._get_active_suggestions",
+            "backend.services.suggestion_batches._get_active_suggestions",
             new_callable=AsyncMock,
             return_value=[],
         ), patch(
-            "backend.routers.suggestions._latest_generated_at",
+            "backend.services.suggestion_batches._latest_generated_at",
             new_callable=AsyncMock,
             return_value=None,
         ), patch(
-            "backend.routers.suggestions.try_acquire_xact_lock",
+            "backend.services.suggestion_batches.try_acquire_xact_lock",
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
@@ -537,7 +537,7 @@ class TestLatestGeneratedAt:
         """Filtering dismissed rows out of freshness would reopen AUD-08 (#690)."""
         from sqlalchemy.dialects import postgresql
 
-        from backend.routers.suggestions import _latest_generated_at
+        from backend.services.suggestion_batches import _latest_generated_at
 
         db = AsyncMock()
         db.execute.return_value = MagicMock()
@@ -666,11 +666,11 @@ class TestRegenerateSuggestions:
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._get_active_suggestions",
+            "backend.services.suggestion_batches._get_active_suggestions",
             new_callable=AsyncMock,
             return_value=[],
         ), patch(
-            "backend.routers.suggestions._create_suggestions",
+            "backend.services.suggestion_batches._create_suggestions",
             new_callable=AsyncMock,
             return_value=[MagicMock()],
         ) as mock_create, patch(
@@ -710,11 +710,11 @@ class TestRegenerateSuggestions:
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._get_active_suggestions",
+            "backend.services.suggestion_batches._get_active_suggestions",
             new_callable=AsyncMock,
             return_value=[],
         ), patch(
-            "backend.routers.suggestions._create_suggestions",
+            "backend.services.suggestion_batches._create_suggestions",
             new_callable=AsyncMock,
             side_effect=LLMNotConfiguredError("LLM_API_KEY not configured"),
         ):
@@ -742,11 +742,11 @@ class TestRegenerateSuggestions:
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._get_active_suggestions",
+            "backend.services.suggestion_batches._get_active_suggestions",
             new_callable=AsyncMock,
             return_value=[],
         ), patch(
-            "backend.routers.suggestions._create_suggestions",
+            "backend.services.suggestion_batches._create_suggestions",
             new_callable=AsyncMock,
             side_effect=LLMBusyError("busy"),
         ):
@@ -772,7 +772,7 @@ class TestRegenerateSuggestions:
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._create_suggestions",
+            "backend.services.suggestion_batches._create_suggestions",
             new_callable=AsyncMock,
         ) as mock_create:
             with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
@@ -800,11 +800,11 @@ class TestRegenerateSuggestions:
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._get_active_suggestions",
+            "backend.services.suggestion_batches._get_active_suggestions",
             new_callable=AsyncMock,
             return_value=[],
         ), patch(
-            "backend.routers.suggestions._create_suggestions",
+            "backend.services.suggestion_batches._create_suggestions",
             new_callable=AsyncMock,
             return_value=[],
         ) as mock_create:
@@ -840,11 +840,11 @@ class TestRegenerateReplacement:
             new_callable=AsyncMock,
             return_value=True,
         ), patch(
-            "backend.routers.suggestions._get_active_suggestions",
+            "backend.services.suggestion_batches._get_active_suggestions",
             new_callable=AsyncMock,
             side_effect=active_results,
         ), patch(
-            "backend.routers.suggestions.generate_suggestions",
+            "backend.services.suggestion_batches.generate_suggestions",
             new_callable=AsyncMock,
             return_value=picks,
         ):
@@ -896,12 +896,12 @@ class TestRegenerateReplacement:
 
 
 # ---------------------------------------------------------------------------
-# _sync_trakt_watchlist — SELECT FOR UPDATE assertion
+# sync_watchlist_add_background — SELECT FOR UPDATE assertion
 # ---------------------------------------------------------------------------
 
 
 class TestSyncTraktWatchlistForUpdate:
-    """Verify _sync_trakt_watchlist locks the user row with SELECT ... FOR UPDATE."""
+    """Verify sync_watchlist_add_background locks the user row with SELECT ... FOR UPDATE."""
 
     def setup_method(self):
         app.dependency_overrides.clear()
@@ -910,7 +910,7 @@ class TestSyncTraktWatchlistForUpdate:
         app.dependency_overrides.clear()
 
     def test_sync_trakt_watchlist_uses_select_for_update(self):
-        """_sync_trakt_watchlist must lock the user row to prevent concurrent token refresh.
+        """sync_watchlist_add_background must lock the user row to prevent concurrent token refresh.
 
         TestClient runs background tasks synchronously, allowing us to capture
         the SQLAlchemy statement passed to session.execute and verify that
@@ -982,15 +982,15 @@ class TestSyncTraktWatchlistForUpdate:
                 return_value=fake_schema,
             ),
             patch(
-                "backend.routers.suggestions.async_session_factory"
+                "backend.services.sync.async_session_factory"
             ) as mock_factory,
             patch(
-                "backend.routers.suggestions.ensure_fresh_token",
+                "backend.services.sync.ensure_fresh_token",
                 new_callable=AsyncMock,
                 return_value=mock_user,
             ),
             patch(
-                "backend.routers.suggestions.TraktClient"
+                "backend.services.sync.TraktClient"
             ) as mock_trakt_cls,
         ):
             mock_factory.return_value.__aenter__ = AsyncMock(
@@ -1010,7 +1010,7 @@ class TestSyncTraktWatchlistForUpdate:
         user_stmt = captured_bg_stmts[0]
         compiled = user_stmt.compile(dialect=postgresql.dialect())
         assert "FOR UPDATE" in str(compiled).upper(), (
-            "User query in _sync_trakt_watchlist must use .with_for_update() "
+            "User query in sync_watchlist_add_background must use .with_for_update() "
             "to prevent concurrent token refresh"
         )
 
@@ -1120,8 +1120,8 @@ class TestSuggestionOwnership:
         app.dependency_overrides[get_current_user] = lambda: user
         app.dependency_overrides[get_db] = lambda: mock_db
 
-        with patch("backend.routers.suggestions.async_session_factory"), patch(
-            "backend.routers.suggestions.TraktClient"
+        with patch("backend.services.sync.async_session_factory"), patch(
+            "backend.services.sync.TraktClient"
         ):
             with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
                 resp = client.post(f"/api/suggestions/{s.id}/{action}")
@@ -1187,7 +1187,7 @@ class TestActiveSuggestions:
     async def test_active_list_excludes_dismissed(self):
         from sqlalchemy.dialects import postgresql
 
-        from backend.routers.suggestions import _get_active_suggestions
+        from backend.services.suggestion_batches import _get_active_suggestions
 
         db = AsyncMock()
         db.execute.return_value = MagicMock()
@@ -1247,15 +1247,15 @@ class TestSyncTraktWatchlistFailures:
                 return_value=s,
             ),
             patch(
-                "backend.routers.suggestions.async_session_factory"
+                "backend.services.sync.async_session_factory"
             ) as mock_factory,
             patch(
-                "backend.routers.suggestions.ensure_fresh_token",
+                "backend.services.sync.ensure_fresh_token",
                 new_callable=AsyncMock,
                 return_value=bg_user,
             ) as mock_ensure_fresh,
             patch(
-                "backend.routers.suggestions.TraktClient"
+                "backend.services.sync.TraktClient"
             ) as mock_trakt_cls,
         ):
             mock_factory.return_value.__aenter__ = AsyncMock(return_value=mock_bg_session)
@@ -1278,7 +1278,7 @@ class TestSyncTraktWatchlistFailures:
     def test_trakt_failure_is_logged_not_raised(self, caplog):
         import logging
 
-        with caplog.at_level(logging.ERROR, logger="backend.routers.suggestions"):
+        with caplog.at_level(logging.ERROR, logger="backend.services.sync"):
             resp, _, mock_trakt_cls = self._post_watchlist(
                 bg_user_token="valid-token",
                 add_side_effect=httpx.ConnectError("down"),

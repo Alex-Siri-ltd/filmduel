@@ -30,6 +30,7 @@ MIN_RANKED = 20
 NUM_PICKS = 6
 CANDIDATE_LIMIT = 50
 DEFAULT_REASON = "Recommended for you."
+MAX_REASON_LENGTH = 500
 MAX_REGENERATIONS_PER_DAY = 3
 
 
@@ -224,6 +225,36 @@ def _reply_picks(text: str) -> list | None:
     return picks if isinstance(picks, list) else None
 
 
+def _is_well_formed_pick(pick: object) -> bool:
+    # type() rather than isinstance: bool is an int subclass, and True would match trakt_id 1.
+    return isinstance(pick, dict) and type(pick.get("trakt_id")) is int
+
+
+def select_valid_picks(
+    picks: list, movie_id_by_trakt_id: dict[int, str]
+) -> tuple[list[dict], int]:
+    """Return the usable picks and how many of `picks` were well formed.
+
+    Usable picks are the first NUM_PICKS well-formed ones that name a candidate,
+    as {movie_id: str, reason: str}.
+    """
+    well_formed = [pick for pick in picks if _is_well_formed_pick(pick)]
+    usable = [
+        {
+            "movie_id": movie_id_by_trakt_id[pick["trakt_id"]],
+            "reason": _pick_reason(pick),
+        }
+        for pick in well_formed
+        if pick["trakt_id"] in movie_id_by_trakt_id
+    ]
+    return usable[:NUM_PICKS], len(well_formed)
+
+
+def _pick_reason(pick: dict) -> str:
+    reason = pick.get("reason")
+    return reason[:MAX_REASON_LENGTH] if isinstance(reason, str) else DEFAULT_REASON
+
+
 async def generate_suggestions(
     user_id: uuid.UUID, db: AsyncSession, media_type: str = "movie"
 ) -> list[dict]:
@@ -281,29 +312,10 @@ async def generate_suggestions(
         "suggest_llm_response user_id=%s picks_returned=%d", user_id, len(picks)
     )
 
-    # Validate and map picks
-    results = []
-    well_formed = 0
     for pick in picks:
-        # type() rather than isinstance: bool is an int subclass, and True would match trakt_id 1.
-        if not isinstance(pick, dict) or type(pick.get("trakt_id")) is not int:
+        if not _is_well_formed_pick(pick):
             logger.warning("suggest_malformed_pick user_id=%s type=%s", user_id, type(pick).__name__)
-            continue
-        well_formed += 1
-        trakt_id = pick["trakt_id"]
-        reason = pick.get("reason")
-        if not isinstance(reason, str):
-            reason = DEFAULT_REASON
-        reason = reason[:500]
-        if trakt_id in trakt_to_movie:
-            results.append(
-                {
-                    "movie_id": trakt_to_movie[trakt_id],
-                    "reason": reason,
-                }
-            )
-        if len(results) >= NUM_PICKS:
-            break
+    results, well_formed = select_valid_picks(picks, trakt_to_movie)
 
     if not results:
         record_empty_suggestions(user_id, media_type)
