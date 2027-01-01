@@ -78,10 +78,12 @@ def plan_bracket(
 
     num_rounds = _num_rounds(bracket_size)
     matches: list[PlannedMatch] = []
-    advanced: dict[tuple[int, int], dict[SlotSide, uuid.UUID]] = {}
+    advanced: dict[tuple[int, int, SlotSide], uuid.UUID] = {}
 
     for position, (seed_a, seed_b) in enumerate(pairings):
-        if seed_a <= actual_films and seed_b <= actual_films:
+        # generate_seeded_bracket always puts the stronger seed (1..n/2) first,
+        # so seed_a is always present once actual_films * 2 >= bracket_size.
+        if seed_b <= actual_films:
             planned = PlannedMatch(
                 round=1,
                 position=position,
@@ -89,8 +91,7 @@ def plan_bracket(
                 movie_b_id=seeded_movie_ids[seed_b - 1],
             )
         else:
-            bye_seed = seed_a if seed_a <= actual_films else seed_b
-            winner_id = seeded_movie_ids[bye_seed - 1]
+            winner_id = seeded_movie_ids[seed_a - 1]
             planned = PlannedMatch(
                 round=1,
                 position=position,
@@ -98,21 +99,19 @@ def plan_bracket(
                 winner_movie_id=winner_id,
                 is_bye=True,
             )
-            next_round, next_pos, side = next_slot(1, position)
-            advanced.setdefault((next_round, next_pos), {})[side] = winner_id
+            advanced[next_slot(1, position)] = winner_id
 
         matches.append(planned)
 
     for round_num in range(2, num_rounds + 1):
         matches_in_round = bracket_size // (2**round_num)
         for position in range(matches_in_round):
-            slots = advanced.get((round_num, position), {})
             matches.append(
                 PlannedMatch(
                     round=round_num,
                     position=position,
-                    movie_a_id=slots.get("a"),
-                    movie_b_id=slots.get("b"),
+                    movie_a_id=advanced.get((round_num, position, "a")),
+                    movie_b_id=advanced.get((round_num, position, "b")),
                 )
             )
 
