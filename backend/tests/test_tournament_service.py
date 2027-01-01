@@ -234,34 +234,9 @@ class TestCreateTournamentBracketWithByes:
         db = AsyncMock()
         db.add = MagicMock(side_effect=lambda obj: added_objects.append(obj))
 
-        # Mock the round-2 match lookup for bye propagation
-        round2_matches = {}
-        for pos in range(4):
-            m = MagicMock()
-            m.movie_a_id = None
-            m.movie_b_id = None
-            round2_matches[pos] = m
-
-        async def fake_execute(stmt):
-            stmt_str = str(stmt)
-            result = MagicMock()
-            if "round" in stmt_str and "is_bye" in stmt_str:
-                # Return bye matches from round 1
-                bye_matches = [
-                    obj for obj in added_objects if getattr(obj, "is_bye", False)
-                ]
-                result.scalars.return_value.all.return_value = bye_matches
-                return result
-            # Round 2 position lookup
-            for pos in range(4):
-                if f"position == {pos}" in stmt_str or True:
-                    pass
-            result.scalar_one.return_value = round2_matches.get(0, MagicMock())
-            return result
-
-        db.execute = fake_execute
-
         await create_tournament_bracket(db, tournament_id, 8, films)
+
+        db.execute.assert_not_awaited()
 
         from backend.db_models import TournamentMatch
 
@@ -276,6 +251,30 @@ class TestCreateTournamentBracketWithByes:
         real_matches = [m for m in round1_matches if not getattr(m, "is_bye", False)]
         assert len(bye_matches) == 3
         assert len(real_matches) == 1
+
+    @pytest.mark.asyncio
+    async def test_persists_planned_bracket_without_selects_and_stamps_byes(self):
+        """create_tournament_bracket adds planned rounds with bye timestamps in one flush."""
+        tournament_id = uuid.uuid4()
+        films = [_make_seeded_film() for _ in range(5)]
+        added_objects = []
+
+        db = AsyncMock()
+        db.add = MagicMock(side_effect=lambda obj: added_objects.append(obj))
+
+        await create_tournament_bracket(db, tournament_id, 8, films)
+
+        db.execute.assert_not_awaited()
+        db.flush.assert_awaited_once()
+
+        by_key = {(m.round, m.position): m for m in added_objects}
+        assert len(by_key) == 7
+        assert all(m.played_at is not None for m in added_objects if m.is_bye)
+        assert all(m.played_at is None for m in added_objects if not m.is_bye)
+        assert by_key[(2, 0)].movie_a_id == films[0].movie_id
+        assert by_key[(2, 0)].movie_b_id is None
+        assert by_key[(2, 1)].movie_a_id == films[1].movie_id
+        assert by_key[(2, 1)].movie_b_id == films[2].movie_id
 
     @pytest.mark.asyncio
     async def test_bracket_8_films_no_byes(self, caplog):
@@ -317,26 +316,9 @@ class TestCreateTournamentBracketWithByes:
         db = AsyncMock()
         db.add = MagicMock(side_effect=lambda obj: added_objects.append(obj))
 
-        # Simple mock for flush and execute (bye propagation queries)
-        round2_mock = MagicMock()
-        round2_mock.movie_a_id = None
-        round2_mock.movie_b_id = None
-
-        async def fake_execute(stmt):
-            result = MagicMock()
-            stmt_str = str(stmt)
-            if "is_bye" in stmt_str:
-                bye_matches = [
-                    obj for obj in added_objects if getattr(obj, "is_bye", False)
-                ]
-                result.scalars.return_value.all.return_value = bye_matches
-            else:
-                result.scalar_one.return_value = round2_mock
-            return result
-
-        db.execute = fake_execute
-
         await create_tournament_bracket(db, tournament_id, 8, films)
+
+        db.execute.assert_not_awaited()
 
         from backend.db_models import TournamentMatch
 
@@ -399,23 +381,9 @@ class TestCreateTournamentBracketRejectsUnplayableBrackets:
         db = AsyncMock()
         db.add = MagicMock(side_effect=lambda obj: added_objects.append(obj))
 
-        round2_mock = MagicMock()
-        round2_mock.movie_a_id = None
-        round2_mock.movie_b_id = None
-
-        async def fake_execute(stmt):
-            result = MagicMock()
-            if "is_bye" in str(stmt):
-                result.scalars.return_value.all.return_value = [
-                    obj for obj in added_objects if getattr(obj, "is_bye", False)
-                ]
-            else:
-                result.scalar_one.return_value = round2_mock
-            return result
-
-        db.execute = fake_execute
-
         await create_tournament_bracket(db, tournament_id, 8, films)
+
+        db.execute.assert_not_awaited()
 
         from backend.db_models import TournamentMatch
 
@@ -656,6 +624,48 @@ class TestRecordMatchWinner:
         # Winner propagated to next round (position 0 is even → movie_a)
         assert next_match.movie_a_id == winner_id
         assert match_obj.winner_movie_id == winner_id
+
+    @pytest.mark.asyncio
+    async def test_propagates_odd_position_winner_to_movie_b(self):
+        """An odd-positioned match advances its winner into movie_b_id of next_slot."""
+        from backend.services.tournament import record_match_winner
+
+        tournament_id = uuid.uuid4()
+        match_id = uuid.uuid4()
+        winner_id = uuid.uuid4()
+        loser_id = uuid.uuid4()
+        user_id = uuid.uuid4()
+
+        match_obj = MagicMock(winner_movie_id=None, round=1, position=1, id=match_id)
+        next_match = MagicMock(movie_a_id=None, movie_b_id=None)
+        um_w = MagicMock(elo=1000, seeded_elo=None, battles=5)
+        um_l = MagicMock(elo=1000, seeded_elo=None, battles=5)
+        user_movies = {winner_id: um_w, loser_id: um_l}
+        lookups = [match_obj, next_match]
+
+        async def fake_execute(stmt):
+            result = MagicMock()
+            movie_id = _locked_movie_id(stmt)
+            if movie_id is None:
+                result.scalar_one.return_value = lookups.pop(0)
+            else:
+                result.scalar_one_or_none.return_value = user_movies[movie_id]
+            return result
+
+        db = AsyncMock()
+        db.execute = fake_execute
+
+        with patch(
+            "backend.services.tournament.apply_elo_result",
+            new_callable=AsyncMock,
+            return_value=MagicMock(id=uuid.uuid4()),
+        ):
+            await record_match_winner(
+                db, tournament_id, 4, match_id, winner_id, loser_id, user_id
+            )
+
+        assert next_match.movie_a_id is None
+        assert next_match.movie_b_id == winner_id
 
     @pytest.mark.asyncio
     async def test_completes_tournament_on_final_match(self, caplog):
