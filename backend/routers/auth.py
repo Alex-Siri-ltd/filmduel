@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import Settings, get_settings
 from backend.rate_limit import limiter
 from backend.db import get_db
-from backend.db_models import User
+from backend.db_models import User, provider_tokens_withheld
 from backend.services.account_linking import (
     SIMKL_COLUMNS,
     TRAKT_COLUMNS,
@@ -233,6 +233,7 @@ async def get_current_user_id(
         _reject("Session expired")
 
     request.state.smoke_session = smoke
+    provider_tokens_withheld.set(smoke)
 
     # Sliding refresh: only re-issue if the token is older than REFRESH_INTERVAL.
     # The refresh signs with SECRET_KEY, so refreshing a smoke session would turn

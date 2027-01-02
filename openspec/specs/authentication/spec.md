@@ -80,7 +80,7 @@ A session SHALL be carried in an httpOnly cookie holding a signed token. Each to
 
 ### Requirement: Smoke-test sessions have restricted privileges
 
-Where a smoke-test signing key is configured, sessions signed with it SHALL be accepted only for the configured smoke user, SHALL be refused admin access even if that user is an admin, SHALL never be renewed, and SHALL have a bounded lifetime (at most 72 hours, non-future issue time, and matching original issue time). The service SHALL refuse to start when only one of the key and user is set, or when the key equals the session-signing key.
+Where a smoke-test signing key is configured, sessions signed with it SHALL be accepted only for the configured smoke user, SHALL be refused admin access even if that user is an admin, SHALL never be renewed, SHALL have a bounded lifetime (at most 72 hours, non-future issue time, and matching original issue time), and SHALL NOT use the account's linked provider tokens. The service SHALL refuse to start when only one of the key and user is set, or when the key equals the session-signing key.
 
 #### Scenario: Another user's id
 - GIVEN a session signed with the smoke-test key and naming a user other than the smoke user
@@ -96,6 +96,11 @@ Where a smoke-test signing key is configured, sessions signed with it SHALL be a
 - GIVEN a session signed with the smoke-test key whose expiry is more than 72 hours after its issue time
 - WHEN it is used
 - THEN the request is rejected as an invalid session
+
+#### Scenario: Linked provider tokens are withheld
+- GIVEN a smoke user with a linked Trakt account
+- WHEN a smoke-test session starts a sync
+- THEN nothing is sent to Trakt with the user's token and the stored token is unchanged
 
 ### Requirement: Logout revokes every session
 

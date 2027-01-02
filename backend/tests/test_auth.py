@@ -1019,6 +1019,99 @@ class TestSmokeSessionKey:
         assert exc_info.value.detail == "Invalid session"
         _assert_session_cookie_cleared(exc_info.value.headers["set-cookie"])
 
+    @pytest.mark.parametrize(
+        ("smoke", "expected_tokens"),
+        [
+            pytest.param(True, ("", "", "", ""), id="smoke-key"),
+            pytest.param(
+                False,
+                ("trakt-access", "trakt-refresh", "simkl-access", "simkl-refresh"),
+                id="secret-key",
+            ),
+        ],
+    )
+    def test_smoke_key_session_withholds_provider_tokens(
+        self, monkeypatch, smoke, expected_tokens
+    ):
+        from backend.db import get_db
+        from backend.db_models import User
+        from backend.main import app
+        from backend.services import token_crypto
+
+        monkeypatch.setattr(token_crypto, "get_settings", _make_oauth_settings)
+        token_crypto._fernet.cache_clear()
+        monkeypatch.setattr("backend.routers.auth.get_settings", lambda: SMOKE_SETTINGS)
+        monkeypatch.setattr(limiter, "enabled", False)
+
+        try:
+            user = User(
+                id=uuid.UUID(_SMOKE_USER_ID),
+                trakt_access_token="trakt-access",
+                trakt_refresh_token="trakt-refresh",
+                simkl_access_token="simkl-access",
+                simkl_refresh_token="simkl-refresh",
+                created_at=datetime.now(timezone.utc),
+                sync_ratings_to_trakt=False,
+                sync_ratings_to_simkl=False,
+                use_ai_features=True,
+                privacy_policy_accepted=True,
+                privacy_policy_version=CURRENT_PRIVACY_POLICY_VERSION,
+            )
+            stored_enc = (
+                user.trakt_access_token_enc,
+                user.trakt_refresh_token_enc,
+                user.simkl_access_token_enc,
+                user.simkl_refresh_token_enc,
+            )
+
+            db = _make_db()
+            db.execute.return_value = MagicMock(
+                scalar_one_or_none=MagicMock(return_value=user)
+            )
+            seen: list[tuple[str, str, str, str]] = []
+
+            async def _record_tokens(*_args):
+                seen.append(
+                    (
+                        user.trakt_access_token,
+                        user.trakt_refresh_token,
+                        user.simkl_access_token,
+                        user.simkl_refresh_token,
+                    )
+                )
+
+            token = (
+                pyjwt.encode(_make_jwt_payload(), _SMOKE_KEY, algorithm=JWT_ALGORITHM)
+                if smoke
+                else create_jwt(_SMOKE_USER_ID, SMOKE_SETTINGS)
+            )
+            app.dependency_overrides[get_db] = lambda: db
+            with (
+                patch("backend.routers.users.run_pool_import", _record_tokens),
+                patch("backend.routers.users.backfill_posters_background", AsyncMock()),
+            ):
+                client = TestClient(app, headers=SPA_HEADERS)
+                client.cookies.set(COOKIE_NAME, token)
+                resp = client.post("/api/me/pool-import")
+
+            assert resp.status_code == 200, resp.text
+            assert seen == [expected_tokens]
+            assert (
+                user.trakt_access_token_enc,
+                user.trakt_refresh_token_enc,
+                user.simkl_access_token_enc,
+                user.simkl_refresh_token_enc,
+            ) == stored_enc
+            assert (
+                user.trakt_access_token,
+                user.trakt_refresh_token,
+                user.simkl_access_token,
+                user.simkl_refresh_token,
+            ) == ("trakt-access", "trakt-refresh", "simkl-access", "simkl-refresh")
+        finally:
+            app.dependency_overrides.clear()
+            token_crypto._fernet.cache_clear()
+
 
 # ---------------------------------------------------------------------------
 # ensure_fresh_token — default TTL fallback

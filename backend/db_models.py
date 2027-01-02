@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -41,12 +42,20 @@ class Base(DeclarativeBase):
     pass
 
 
+# Set for smoke-key sessions so the CI key cannot use the account's Trakt/SIMKL
+# grants (#1116). A ContextVar so background tasks that reload User still see it.
+provider_tokens_withheld: ContextVar[bool] = ContextVar(
+    "provider_tokens_withheld", default=False
+)
+
+
 class EncryptedToken:
     """Descriptor that transparently encrypts on write and decrypts on read.
 
     A value only a TOKEN_ENC_KEY_PREVIOUS key decrypts is rewritten under the
     current key when its session commits; one no configured key decrypts reads
-    as "" (not connected).
+    as "" (not connected). Reads also return "" when ``provider_tokens_withheld``
+    is set for the current request context.
     """
 
     def __init__(self, enc_attr: str) -> None:
@@ -65,6 +74,8 @@ class EncryptedToken:
     def __get__(self, obj, objtype=None):
         if obj is None:
             return self
+        if provider_tokens_withheld.get():
+            return ""
         from backend.services.token_crypto import (
             TokenDecryptError,
             TokenPurpose,
