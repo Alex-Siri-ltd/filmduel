@@ -1,4 +1,26 @@
+import { useEffect, useState } from "react";
+import { getAuthProviders } from "../api";
+
+function SimklSignInLink() {
+  return (
+    <a
+      href="/auth/simkl/login"
+      className="group flex items-center gap-4 border border-[#514534]/40 bg-[#1d1b1a] px-10 py-4 font-headline font-bold text-[#d6c4ae] tracking-widest uppercase transition-all duration-300 hover:scale-105 active:scale-95 text-base mt-3"
+    >
+      Sign in with SIMKL
+    </a>
+  );
+}
+
 export default function Login() {
+  const [simklOffered, setSimklOffered] = useState(false);
+
+  useEffect(() => {
+    getAuthProviders()
+      .then((providers) => setSimklOffered(providers?.simkl === true))
+      .catch(() => {});
+  }, []);
+
   return (
     <div className="min-h-screen relative overflow-hidden">
       {/* Background */}
@@ -29,12 +51,7 @@ export default function Login() {
             Sign in with Trakt
           </a>
 
-          <a
-            href="/auth/simkl/login"
-            className="group flex items-center gap-4 border border-[#514534]/40 bg-[#1d1b1a] px-10 py-4 font-headline font-bold text-[#d6c4ae] tracking-widest uppercase transition-all duration-300 hover:scale-105 active:scale-95 text-base mt-3"
-          >
-            Sign in with SIMKL
-          </a>
+          {simklOffered && <SimklSignInLink />}
 
           {/* Scroll hint */}
           <div className="mt-16 animate-bounce text-[#6B6760]">
@@ -59,7 +76,7 @@ export default function Login() {
               <span className="font-headline font-black text-5xl text-[#E8A020]/20 mb-4">01</span>
               <h3 className="font-headline font-bold text-[#F5F0E8] uppercase tracking-wider text-sm mb-3">Import</h3>
               <p className="font-body text-[#d6c4ae] text-sm leading-relaxed">
-                Connect your Trakt or SIMKL account to import your watched films. Your history becomes your catalog.
+                Connect your {simklOffered ? "Trakt or SIMKL" : "Trakt"} account to import your watched films. Your history becomes your catalog.
               </p>
             </div>
 
@@ -144,12 +161,7 @@ export default function Login() {
             Sign in with Trakt
           </a>
 
-          <a
-            href="/auth/simkl/login"
-            className="group flex items-center gap-4 border border-[#514534]/40 bg-[#1d1b1a] px-10 py-4 font-headline font-bold text-[#d6c4ae] tracking-widest uppercase transition-all duration-300 hover:scale-105 active:scale-95 text-base mt-3"
-          >
-            Sign in with SIMKL
-          </a>
+          {simklOffered && <SimklSignInLink />}
 
           <div className="w-12 h-[1px] bg-[#514534]/20 mx-auto mt-16" />
           <p className="font-label text-[#6B6760] text-[10px] mt-4 uppercase tracking-widest">

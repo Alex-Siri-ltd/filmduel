@@ -260,7 +260,7 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def require_token_enc_key_with_oauth(self) -> "Settings":
         """Reject startup when TOKEN_ENC_KEY is empty but an OAuth provider is configured."""
-        oauth_enabled = bool(self.TRAKT_CLIENT_ID or self.SIMKL_CLIENT_ID)
+        oauth_enabled = bool(self.TRAKT_CLIENT_ID) or self.simkl_configured
         if oauth_enabled and not self.TOKEN_ENC_KEY:
             raise ValueError(
                 "TOKEN_ENC_KEY must be set when TRAKT_CLIENT_ID or SIMKL_CLIENT_ID is configured"
@@ -505,6 +505,10 @@ class Settings(BaseSettings):
         to BASE_URL inference so existing deployments are unaffected.
         """
         return self.SECURE_COOKIES if self.SECURE_COOKIES is not None else self.is_https
+
+    @property
+    def simkl_configured(self) -> bool:
+        return bool(self.SIMKL_CLIENT_ID)
 
     @property
     def frontend_sentry_origin(self) -> str:

@@ -501,6 +501,9 @@ On `a_wins` or `b_wins`: sync both films to Trakt asynchronously.
 ```
 GET  /auth/login
 GET  /auth/callback
+GET  /auth/simkl/login      # 404 unless SIMKL_CLIENT_ID is set
+GET  /auth/simkl/callback   # 404 unless SIMKL_CLIENT_ID is set
+GET  /api/auth/providers
 POST /auth/logout
 GET  /api/me
 GET  /api/me/export

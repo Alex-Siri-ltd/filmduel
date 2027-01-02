@@ -28,6 +28,8 @@ async function request(path, options = {}) {
 
 export function getMe() { return request("/api/me"); }
 
+export function getAuthProviders() { return request("/api/auth/providers"); }
+
 export function getAiGateway() { return request("/api/privacy/ai-gateway"); }
 
 export function fetchPair(mode = "discovery", lastPairToken = null, mediaType = "movie") {

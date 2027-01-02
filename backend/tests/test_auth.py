@@ -1659,6 +1659,56 @@ class TestAcceptConsent:
 
 
 # ---------------------------------------------------------------------------
+# TestSimklOffered
+# ---------------------------------------------------------------------------
+
+
+class TestSimklOffered:
+    """SIMKL sign-in exists only on deployments with a SIMKL application (#1128)."""
+
+    def _client(self, settings: Settings) -> TestClient:
+        from backend.config import get_settings
+        from backend.main import app
+
+        app.dependency_overrides[get_settings] = lambda: settings
+        return TestClient(app, follow_redirects=False)
+
+    def test_login_refused_when_not_configured(self):
+        resp = self._client(SETTINGS).get("/auth/simkl/login")
+        assert resp.status_code == 404
+        assert "set-cookie" not in resp.headers
+
+    def test_login_redirects_to_simkl_when_configured(self):
+        resp = self._client(_make_oauth_settings()).get("/auth/simkl/login")
+        assert resp.status_code == 307
+        assert urlparse(resp.headers["location"]).netloc == "simkl.com"
+
+    def test_callback_refused_without_calling_simkl_when_not_configured(self, monkeypatch):
+        make_simkl = MagicMock(return_value=AsyncMock())
+        monkeypatch.setattr("backend.services.clients.SimklClient", make_simkl)
+        client = self._client(SETTINGS)
+        client.cookies.set(OAUTH_SIMKL_STATE_COOKIE, "test-state")
+        client.cookies.set(OAUTH_SIMKL_PKCE_COOKIE, "verifier")
+
+        resp = client.get("/auth/simkl/callback?code=auth-code&state=test-state")
+
+        assert resp.status_code == 404
+        make_simkl.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("settings", "offered"),
+        [
+            pytest.param(SETTINGS, False, id="not-configured"),
+            pytest.param(_make_oauth_settings(), True, id="configured"),
+        ],
+    )
+    def test_login_page_can_tell_whether_simkl_is_offered(self, settings, offered):
+        resp = self._client(settings).get("/api/auth/providers")
+        assert resp.status_code == 200
+        assert resp.json() == {"simkl": offered}
+
+
+# ---------------------------------------------------------------------------
 # TestSimklCallback
 # ---------------------------------------------------------------------------
 
