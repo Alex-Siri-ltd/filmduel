@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
 import uuid
@@ -15,6 +16,7 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests!!")
 import httpx
 import pytest
 import sqlalchemy as sa
+from fastapi import Depends, Request
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -731,3 +733,302 @@ class TestRetryPoolImport:
         assert user.pool_import_started_at > stale_started_at
         db.commit.assert_awaited_once()
         mock_job.assert_awaited_once_with(user.id, user.pool_import_started_at)
+
+
+class TestSyncProviders:
+    def setup_method(self):
+        app.dependency_overrides.clear()
+
+    def teardown_method(self):
+        app.dependency_overrides.clear()
+
+    def _post(self, user, db):
+        app.dependency_overrides[get_current_user] = lambda: user
+        app.dependency_overrides[get_db] = lambda: db
+        with patch(
+            "backend.routers.users.force_pool_sync",
+            new=AsyncMock(return_value=(user, True)),
+        ) as mock_sync, patch("backend.routers.users.backfill_posters_background"):
+            with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
+                resp = client.post("/api/sync")
+        return resp, mock_sync
+
+    def test_returns_409_while_import_is_running(self):
+        user = _make_user()
+        user.pool_import_status = "importing"
+        user.pool_import_started_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        db = AsyncMock()
+        db.scalar.return_value = 0
+
+        resp, mock_sync = self._post(user, db)
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == "Library import already in progress"
+        mock_sync.assert_not_awaited()
+        db.refresh.assert_awaited_once_with(user, with_for_update=True)
+
+    def test_allows_sync_when_import_is_stale(self):
+        user = _make_user()
+        user.pool_import_status = "importing"
+        user.pool_import_started_at = datetime.now(timezone.utc) - timedelta(minutes=21)
+        db = AsyncMock()
+        db.scalar.return_value = 5
+
+        resp, mock_sync = self._post(user, db)
+
+        assert resp.status_code == 200
+        mock_sync.assert_awaited_once_with(user, db)
+
+    @pytest.mark.parametrize("status", ["complete", "failed", None])
+    def test_allows_sync_when_not_importing(self, status):
+        user = _make_user()
+        user.pool_import_status = status
+        user.pool_import_started_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        db = AsyncMock()
+        db.scalar.return_value = 3
+
+        resp, mock_sync = self._post(user, db)
+
+        assert resp.status_code == 200
+        mock_sync.assert_awaited_once_with(user, db)
+
+
+_USER_MUTABLE_FIELDS = (
+    "privacy_policy_accepted",
+    "privacy_policy_accepted_at",
+    "privacy_policy_version",
+    "pool_import_status",
+    "pool_import_started_at",
+)
+
+
+class _TransactionalUserStore:
+    """In-memory single-user store modeling READ COMMITTED + SELECT ... FOR UPDATE.
+
+    Each request receives its own session and its own User snapshot loaded at
+    auth time. A barrier ensures concurrent requests both load the stale row
+    before either enters the handler; row_lock is taken only when a handler
+    requests ``with_for_update=True``.
+    """
+
+    def __init__(
+        self,
+        *,
+        privacy_policy_accepted: bool,
+        privacy_policy_version: str | None,
+        pool_import_status: str | None,
+        pool_import_started_at: datetime | None,
+        barrier_parties: int = 2,
+        yield_after_barrier_path: str | None = None,
+    ):
+        self.user_id = uuid.uuid4()
+        self.created_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        self.committed: dict[str, object] = {
+            "privacy_policy_accepted": privacy_policy_accepted,
+            "privacy_policy_accepted_at": (
+                self.created_at if privacy_policy_accepted else None
+            ),
+            "privacy_policy_version": privacy_policy_version,
+            "pool_import_status": pool_import_status,
+            "pool_import_started_at": pool_import_started_at,
+        }
+        self.row_lock = asyncio.Lock()
+        self._barrier_parties = barrier_parties
+        self._arrived = 0
+        self._barrier_ready = asyncio.Event()
+        self._yield_after_barrier_path = yield_after_barrier_path
+
+    def snapshot_user(self) -> User:
+        return User(
+            id=self.user_id,
+            trakt_username="race_user",
+            simkl_username=None,
+            created_at=self.created_at,
+            sync_ratings_to_trakt=False,
+            sync_ratings_to_simkl=False,
+            use_ai_features=True,
+            **self.committed,
+        )
+
+    def install(self) -> None:
+        store = self
+
+        async def _get_db():
+            session = _FakeRowLockSession(store)
+            try:
+                yield session
+            finally:
+                session.release()
+
+        async def _get_current_user(
+            request: Request, db: _FakeRowLockSession = Depends(get_db)
+        ) -> User:
+            user = store.snapshot_user()
+            db.loaded_user = user
+            store._arrived += 1
+            if store._arrived >= store._barrier_parties:
+                store._barrier_ready.set()
+            await store._barrier_ready.wait()
+            if request.url.path == store._yield_after_barrier_path:
+                await asyncio.sleep(0)
+            return user
+
+        app.dependency_overrides[get_db] = _get_db
+        app.dependency_overrides[get_current_user] = _get_current_user
+
+
+class _FakeRowLockSession:
+    def __init__(self, store: _TransactionalUserStore):
+        self._store = store
+        self.loaded_user: User | None = None
+        self._holds_lock = False
+
+    async def refresh(
+        self,
+        instance: User,
+        attribute_names=None,
+        with_for_update=None,
+    ) -> None:
+        if with_for_update and not self._holds_lock:
+            await self._store.row_lock.acquire()
+            self._holds_lock = True
+        await asyncio.sleep(0)
+        for field in _USER_MUTABLE_FIELDS:
+            setattr(instance, field, self._store.committed[field])
+
+    async def commit(self) -> None:
+        await asyncio.sleep(0)
+        if self.loaded_user is not None:
+            for field in _USER_MUTABLE_FIELDS:
+                self._store.committed[field] = getattr(self.loaded_user, field)
+        self.release()
+
+    async def rollback(self) -> None:
+        self.release()
+
+    async def scalar(self, _stmt):
+        return 0
+
+    def release(self) -> None:
+        if self._holds_lock:
+            self._holds_lock = False
+            self._store.row_lock.release()
+
+
+class TestPoolImportConcurrency:
+    @pytest.fixture(autouse=True)
+    def _isolate(self):
+        app.dependency_overrides.clear()
+        limiter.enabled = False
+        yield
+        app.dependency_overrides.clear()
+        limiter.enabled = True
+
+    @pytest.mark.asyncio
+    async def test_concurrent_pool_import_retries_schedule_one_import(self):
+        """Two concurrent POST /api/me/pool-import calls schedule exactly one import."""
+        store = _TransactionalUserStore(
+            privacy_policy_accepted=True,
+            privacy_policy_version=CURRENT_PRIVACY_POLICY_VERSION,
+            pool_import_status="failed",
+            pool_import_started_at=datetime.now(timezone.utc) - timedelta(hours=1),
+        )
+        store.install()
+
+        with patch(
+            "backend.routers.users.run_pool_import", new_callable=AsyncMock
+        ) as mock_job, patch(
+            "backend.routers.users.backfill_posters_background", new_callable=AsyncMock
+        ) as mock_backfill:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test", headers=SPA_HEADERS
+            ) as client:
+                resp1, resp2 = await asyncio.gather(
+                    client.post("/api/me/pool-import"),
+                    client.post("/api/me/pool-import"),
+                )
+
+        assert resp1.status_code == 200
+        assert resp2.status_code == 200
+        assert resp1.json()["pool_import_status"] == "importing"
+        assert resp2.json()["pool_import_status"] == "importing"
+        mock_job.assert_awaited_once_with(
+            store.user_id, store.committed["pool_import_started_at"]
+        )
+        mock_backfill.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_first_consent_schedules_one_import(self):
+        """Two concurrent first-consent requests schedule at most one background import."""
+        store = _TransactionalUserStore(
+            privacy_policy_accepted=False,
+            privacy_policy_version=None,
+            pool_import_status=None,
+            pool_import_started_at=None,
+        )
+        store.install()
+
+        with patch(
+            "backend.routers.users.run_pool_import", new_callable=AsyncMock
+        ) as mock_job, patch(
+            "backend.routers.users.backfill_posters_background", new_callable=AsyncMock
+        ) as mock_backfill:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test", headers=SPA_HEADERS
+            ) as client:
+                body = {"version": CURRENT_PRIVACY_POLICY_VERSION}
+                resp1, resp2 = await asyncio.gather(
+                    client.post("/api/me/consent", json=body),
+                    client.post("/api/me/consent", json=body),
+                )
+
+        assert resp1.status_code == 200
+        assert resp2.status_code == 200
+        assert resp1.json()["privacy_policy_accepted"] is True
+        assert resp2.json()["privacy_policy_accepted"] is True
+        assert resp1.json()["pool_import_status"] == "importing"
+        assert resp2.json()["pool_import_status"] == "importing"
+        mock_job.assert_awaited_once_with(
+            store.user_id, store.committed["pool_import_started_at"]
+        )
+        mock_backfill.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_sync_waits_for_import_start_and_returns_409(self):
+        """A /api/sync racing with an import start sees the committed importing state."""
+        store = _TransactionalUserStore(
+            privacy_policy_accepted=True,
+            privacy_policy_version=CURRENT_PRIVACY_POLICY_VERSION,
+            pool_import_status="failed",
+            pool_import_started_at=datetime.now(timezone.utc) - timedelta(hours=1),
+            yield_after_barrier_path="/api/sync",
+        )
+        store.install()
+
+        async def _fake_sync(user, db):
+            return user, True
+
+        with patch(
+            "backend.routers.users.run_pool_import", new_callable=AsyncMock
+        ) as mock_job, patch(
+            "backend.routers.users.force_pool_sync",
+            new=AsyncMock(side_effect=_fake_sync),
+        ) as mock_sync, patch(
+            "backend.routers.users.backfill_posters_background", new_callable=AsyncMock
+        ):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test", headers=SPA_HEADERS
+            ) as client:
+                retry_resp, sync_resp = await asyncio.gather(
+                    client.post("/api/me/pool-import"),
+                    client.post("/api/sync"),
+                )
+
+        assert retry_resp.status_code == 200
+        assert sync_resp.status_code == 409
+        assert sync_resp.json()["detail"] == "Library import already in progress"
+        mock_job.assert_awaited_once()
+        mock_sync.assert_not_awaited()
