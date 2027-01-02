@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import Rankings from "../pages/Rankings";
@@ -63,6 +63,20 @@ function setupFetch(overrides = {}) {
       });
     }
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+  });
+}
+
+function setupConsentFetch(isConsented) {
+  const baseFetch = setupFetch();
+  return vi.fn((url, opts) => {
+    if (!isConsented()) {
+      return Promise.resolve({
+        ok: false,
+        status: 403,
+        json: () => Promise.resolve({ detail: "Privacy policy consent required" }),
+      });
+    }
+    return baseFetch(url, opts);
   });
 }
 
@@ -191,5 +205,80 @@ describe("Rankings", () => {
     await waitFor(() => {
       expect(screen.getByText("rankings")).toBeInTheDocument();
     });
+  });
+
+  it("shows the refusal message instead of an empty state when consent is required", async () => {
+    let consented = false;
+    vi.stubGlobal("fetch", setupConsentFetch(() => consented));
+    render(
+      <MemoryRouter>
+        <Rankings />
+      </MemoryRouter>
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Privacy policy consent required");
+    });
+    expect(
+      screen.queryByText("No rankings yet. Start dueling to build your list!")
+    ).not.toBeInTheDocument();
+
+    consented = true;
+    fireEvent.click(screen.getByRole("button", { name: /try again/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Parasite")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("clears previous rankings and shows the refusal when a filter change is refused for consent", async () => {
+    let consented = true;
+    vi.stubGlobal("fetch", setupConsentFetch(() => consented));
+    render(
+      <MemoryRouter>
+        <Rankings />
+      </MemoryRouter>
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Parasite")).toBeInTheDocument();
+      expect(screen.getByText("Drama")).toBeInTheDocument();
+    });
+
+    consented = false;
+    fireEvent.click(screen.getByText("Drama"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Privacy policy consent required");
+    });
+    expect(screen.queryByText("Parasite")).not.toBeInTheDocument();
+    expect(screen.queryByText(/25 Movies/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("No rankings yet. Start dueling to build your list!")
+    ).not.toBeInTheDocument();
+  });
+
+  it("clears previous rankings and shows the refusal when media type changes after consent lapses", async () => {
+    let consented = true;
+    vi.stubGlobal("fetch", setupConsentFetch(() => consented));
+    const { rerender } = render(
+      <MemoryRouter>
+        <Rankings mediaType="movie" />
+      </MemoryRouter>
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Parasite")).toBeInTheDocument();
+    });
+
+    consented = false;
+    rerender(
+      <MemoryRouter>
+        <Rankings mediaType="show" />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Privacy policy consent required");
+    });
+    expect(screen.queryByText("Parasite")).not.toBeInTheDocument();
+    expect(screen.queryByText(/25 Movies/)).not.toBeInTheDocument();
   });
 });

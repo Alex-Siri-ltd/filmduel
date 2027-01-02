@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.db import get_db
 from backend.db_models import User, UserMovie
 from backend.rate_limit import limiter
-from backend.routers.auth import get_current_user
+from backend.routers.auth import require_consent
 from backend.schemas import MediaType, MovieWithStateSchema, MoviePairResponse
 from backend.services.pair_selection import NotEnoughSeenFilmsError, select_pair
 from backend.utils.tokens import decode_pair_token, encode_pair_token
@@ -56,7 +56,7 @@ async def get_movie_pair(
     mode: str = Query(default="discovery"),
     last_pair_token: str | None = Query(default=None),
     media_type: MediaType = Query(default="movie"),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_consent),
     db: AsyncSession = Depends(get_db),
 ):
     """Generate a pair of seen films for a duel.

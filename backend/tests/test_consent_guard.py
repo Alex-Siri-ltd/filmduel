@@ -1,4 +1,4 @@
-"""Tests for privacy policy consent enforcement on LLM-calling and data-collecting endpoints."""
+"""Tests for privacy policy consent enforcement on LLM-calling, data-collecting, and library-reading endpoints."""
 
 from __future__ import annotations
 
@@ -935,3 +935,41 @@ class TestDataCollectionConsentGuard:
 
         assert resp.status_code == 200
         mock_record.assert_awaited_once()
+
+
+_GATED_READS = [
+    "/api/movies/pair",
+    "/api/rankings",
+    "/api/rankings/stats",
+    "/api/rankings/export/csv",
+    "/api/tournaments",
+    "/api/tournaments/genres",
+    "/api/tournaments/pool-count",
+    "/api/tournaments/00000000-0000-0000-0000-000000000001",
+    "/api/tournaments/00000000-0000-0000-0000-000000000001/next",
+]
+
+
+@pytest.mark.parametrize("path", _GATED_READS)
+@pytest.mark.parametrize(
+    "consent",
+    [
+        {"privacy_policy_accepted": False, "privacy_policy_version": None},
+        {"privacy_policy_accepted": True, "privacy_policy_version": "1.0"},
+    ],
+    ids=["withdrawn", "outdated"],
+)
+def test_library_reads_require_current_consent(path, consent):
+    db = AsyncMock()
+    app.dependency_overrides.clear()
+    app.dependency_overrides[get_current_user] = lambda: _make_user(**consent)
+    app.dependency_overrides[get_db] = lambda: db
+    try:
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.get(path)
+    finally:
+        app.dependency_overrides.clear()
+    assert resp.status_code == 403
+    assert resp.json()["detail"] == "Privacy policy consent required"
+    db.execute.assert_not_awaited()
+    db.scalar.assert_not_awaited()

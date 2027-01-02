@@ -10,6 +10,7 @@ export default function Rankings({ mediaType = "movie" }) {
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState(null);
   const [activeFilter, setActiveFilter] = useState("All");
   const [total, setTotal] = useState(0);
   const [syncState, setSyncState] = useState("idle"); // idle | syncing | done | error
@@ -29,28 +30,34 @@ export default function Rankings({ mediaType = "movie" }) {
       });
   }, []);
 
+  const loadRankings = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    setOffset(0);
+    try {
+      const genre = activeFilter === "All" ? null : activeFilter;
+      const [rankData, statsData] = await Promise.all([
+        getRankings(LIMIT, 0, genre, null, mediaType),
+        fetchStats(mediaType),
+      ]);
+      setRankings(rankData.rankings);
+      setTotal(rankData.total);
+      setStats(statsData);
+    } catch (err) {
+      console.error("Failed to load rankings:", err);
+      setError(err.message);
+      setRankings([]);
+      setTotal(0);
+      setStats(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [activeFilter, mediaType]);
+
   // Load rankings when filter changes (reset to first page)
   useEffect(() => {
-    async function load() {
-      setLoading(true);
-      setOffset(0);
-      try {
-        const genre = activeFilter === "All" ? null : activeFilter;
-        const [rankData, statsData] = await Promise.all([
-          getRankings(LIMIT, 0, genre, null, mediaType),
-          fetchStats(mediaType),
-        ]);
-        setRankings(rankData.rankings);
-        setTotal(rankData.total);
-        setStats(statsData);
-      } catch (err) {
-        console.error("Failed to load rankings:", err);
-      } finally {
-        setLoading(false);
-      }
-    }
-    load();
-  }, [activeFilter, mediaType]);
+    loadRankings();
+  }, [loadRankings]);
 
   const loadMore = useCallback(async () => {
     setLoadingMore(true);
@@ -150,7 +157,17 @@ export default function Rankings({ mediaType = "movie" }) {
       </header>
 
       {/* Rankings List */}
-      {rankings.length === 0 ? (
+      {error ? (
+        <div role="alert" className="p-8 text-center bg-[#1d1b1a] space-y-4">
+          <p className="text-[#C04A20] font-body">{error}</p>
+          <button
+            onClick={loadRankings}
+            className="border border-[#514534]/30 hover:border-primary-container/50 hover:bg-[#141312] text-[#d6c4ae] font-headline font-bold uppercase tracking-widest text-xs py-3 px-6 transition-all"
+          >
+            Try Again
+          </button>
+        </div>
+      ) : rankings.length === 0 ? (
         <div className="p-8 text-center text-[#6B6760] bg-[#1d1b1a] font-body">
           {rankings.length === 0
             ? "No rankings yet. Start dueling to build your list!"

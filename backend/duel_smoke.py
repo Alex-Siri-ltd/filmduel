@@ -111,6 +111,11 @@ def run(base_url: str, user_id: str, secret: str, request: Request = _request) -
             "session rejected; check that SMOKE_USER_ID and SMOKE_SESSION_KEY match the "
             "service's SMOKE_USER_ID / SMOKE_SESSION_KEY for this environment"
         )
+    if status == 403:
+        raise SmokeFailure(
+            f"GET /api/movies/pair {_describe(status, pair)} — smoke user has not accepted "
+            "the current privacy policy; log in as the smoke user and accept it"
+        )
     if status == 404:
         raise SmokeFailure(
             f"GET /api/movies/pair {_describe(status, pair)} — smoke user has fewer than "
@@ -131,11 +136,6 @@ def run(base_url: str, user_id: str, secret: str, request: Request = _request) -
             "pair_token": pair["next_pair_token"],
         },
     )
-    if status == 403:
-        raise SmokeFailure(
-            f"POST /api/duels {_describe(status, result)} — smoke user has not accepted "
-            "the current privacy policy; log in as the smoke user and accept it"
-        )
     if status != 200 or result is None:
         raise SmokeFailure(f"POST /api/duels {_describe(status, result)}")
     return result

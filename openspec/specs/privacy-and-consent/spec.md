@@ -21,6 +21,20 @@ After sign-in, a user SHALL accept the current privacy policy version before any
 - WHEN they submit a duel
 - THEN the request is refused with "Privacy policy consent required"
 
+### Requirement: Library reads need current consent
+
+Requests for a duel pair, rankings, ranking stats, the Letterboxd export, or tournaments (the list, a bracket, the next match, and the genre and pool-size helpers) SHALL be refused with "Privacy policy consent required" unless the user has accepted the current privacy policy version.
+
+#### Scenario: Pair requested after withdrawal
+- GIVEN a user who has withdrawn consent
+- WHEN they request a duel pair
+- THEN the request is refused with "Privacy policy consent required"
+
+#### Scenario: Rankings requested under an outdated policy version
+- GIVEN a user who accepted an earlier policy version
+- WHEN they request their rankings
+- THEN the request is refused with "Privacy policy consent required"
+
 ### Requirement: Consent is recorded per policy version
 
 Accepting the privacy policy SHALL record the version and time. Consent to an unknown version SHALL be refused. When the policy version changes, the user SHALL be asked to consent again.

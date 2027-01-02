@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 
 from backend.db import get_db
 from backend.main import app
-from backend.routers.auth import get_current_user
+from backend.routers.auth import CURRENT_PRIVACY_POLICY_VERSION, get_current_user
 from backend.services.ranked_films import InvalidFilterError
 
 client = TestClient(app)
@@ -29,6 +29,8 @@ client = TestClient(app)
 def _fake_user() -> MagicMock:
     u = MagicMock()
     u.id = uuid.UUID("00000000-0000-0000-0000-000000000001")
+    u.privacy_policy_accepted = True
+    u.privacy_policy_version = CURRENT_PRIVACY_POLICY_VERSION
     return u
 
 

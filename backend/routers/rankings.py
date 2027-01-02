@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.db import get_db
 from backend.db_models import User, UserMovie
 from backend.rate_limit import limiter
-from backend.routers.auth import get_current_user
+from backend.routers.auth import require_consent
 from backend.schemas import (
     MediaType,
     MovieSchema,
@@ -48,7 +48,7 @@ def _build_ranked_movie(
 @limiter.limit("30/minute")
 async def get_rankings(
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_consent),
     db: AsyncSession = Depends(get_db),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
@@ -83,7 +83,7 @@ async def get_rankings(
 @limiter.limit("30/minute")
 async def get_stats(
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_consent),
     db: AsyncSession = Depends(get_db),
     media_type: MediaType = Query(default="movie"),
 ):
@@ -124,7 +124,7 @@ async def get_stats(
 @limiter.limit("10/hour")
 async def export_csv(
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_consent),
     db: AsyncSession = Depends(get_db),
     media_type: MediaType = Query(default="movie"),
 ):

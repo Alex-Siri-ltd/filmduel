@@ -26,7 +26,7 @@ _fernet.cache_clear()
 
 from backend.main import app  # noqa: E402
 from backend.db import get_db  # noqa: E402
-from backend.routers.auth import get_current_user  # noqa: E402
+from backend.routers.auth import CURRENT_PRIVACY_POLICY_VERSION, get_current_user  # noqa: E402
 from backend.utils.tokens import (  # noqa: E402
     PAIR_TOKEN_TTL_SECONDS,
     decode_pair_token,
@@ -147,6 +147,8 @@ class TestGetMoviePair:
     def setup_method(self):
         self.user = MagicMock()
         self.user.id = uuid.uuid4()
+        self.user.privacy_policy_accepted = True
+        self.user.privacy_policy_version = CURRENT_PRIVACY_POLICY_VERSION
         self.id_a = str(uuid.uuid4())
         self.id_b = str(uuid.uuid4())
         self.pair = (_make_user_movie(self.id_a), _make_user_movie(self.id_b))

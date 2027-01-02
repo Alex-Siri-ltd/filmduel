@@ -54,3 +54,47 @@ describe("Tournaments create form", () => {
     }
   });
 });
+
+describe("Tournaments list loading", () => {
+  it("shows the refusal message instead of an empty state when consent is required", async () => {
+    let consented = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        if (!consented) {
+          return Promise.resolve({
+            ok: false,
+            status: 403,
+            json: () => Promise.resolve({ detail: "Privacy policy consent required" }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve([
+              { id: "t-1", name: "Horror Showdown", bracket_size: 8, status: "active", progress: "1/7" },
+            ]),
+        });
+      })
+    );
+    render(
+      <MemoryRouter>
+        <Tournaments />
+      </MemoryRouter>
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Privacy policy consent required");
+    });
+    expect(
+      screen.queryByText("No tournaments yet. Create one to get started!")
+    ).not.toBeInTheDocument();
+
+    consented = true;
+    fireEvent.click(screen.getByRole("button", { name: /try again/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Horror Showdown")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});

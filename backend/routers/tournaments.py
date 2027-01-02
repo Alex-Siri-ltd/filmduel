@@ -187,7 +187,7 @@ async def _load_tournament(
 @limiter.limit("30/minute")
 async def get_available_genres(
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_consent),
     db: AsyncSession = Depends(get_db),
     media_type: MediaType = Query(default="movie"),
 ):
@@ -210,7 +210,7 @@ async def get_pool_count(
     filter_type: FilterType | None = Query(default=None),
     filter_value: str | None = Query(default=None, max_length=200),
     media_type: MediaType = Query(default="movie"),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_consent),
     db: AsyncSession = Depends(get_db),
 ):
     """Return number of ranked films matching the given filter."""
@@ -341,7 +341,7 @@ async def regenerate_tournament(
 @limiter.limit("30/minute")
 async def list_tournaments(
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_consent),
     db: AsyncSession = Depends(get_db),
 ):
     """List all tournaments for the current user."""
@@ -373,7 +373,7 @@ async def list_tournaments(
 async def get_tournament(
     request: Request,
     tournament_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_consent),
     db: AsyncSession = Depends(get_db),
 ):
     """Return full bracket state for a tournament."""
@@ -386,7 +386,7 @@ async def get_tournament(
 async def get_next_match(
     request: Request,
     tournament_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_consent),
     db: AsyncSession = Depends(get_db),
 ):
     """Return the next unplayed match in the tournament."""
