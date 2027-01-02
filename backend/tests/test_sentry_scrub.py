@@ -45,6 +45,18 @@ class TestRedactUrl:
             == "GET https://api.trakt.tv/users/[Filtered]/ratings/shows"
         )
 
+    def test_uuids_in_path_are_masked(self):
+        tid = uuid.uuid4()
+        mid = uuid.uuid4()
+        assert (
+            _redact_url(f"/api/tournaments/{tid}/matches/{mid}?x=1")
+            == "/api/tournaments/[Filtered]/matches/[Filtered]"
+        )
+        assert (
+            _redact_url(f"https://api.trakt.tv/users/alice/items/{str(tid).upper()}#frag")
+            == "https://api.trakt.tv/users/[Filtered]/items/[Filtered]"
+        )
+
     def test_plain_url_is_unchanged(self):
         assert _redact_url("https://api.trakt.tv/movies/popular") == (
             "https://api.trakt.tv/movies/popular"
@@ -103,6 +115,20 @@ class TestScrubBreadcrumb:
         assert _scrub_breadcrumb(crumb, {})["message"] == (
             "retrying https://api.trakt.tv/users/[Filtered]/ratings/movies"
         )
+
+    def test_http_breadcrumb_url_uuids_are_masked(self):
+        tid = uuid.uuid4()
+        mid = uuid.uuid4()
+        crumb = {
+            "type": "http",
+            "category": "httplib",
+            "data": {
+                "url": f"https://filmduel.up.railway.app/api/tournaments/{tid}/matches/{mid}?x=1",
+            },
+        }
+        assert _scrub_breadcrumb(crumb, {})["data"] == {
+            "url": "https://filmduel.up.railway.app/api/tournaments/[Filtered]/matches/[Filtered]",
+        }
 
     def test_breadcrumb_without_data_passes_through(self):
         crumb = {"category": "query", "message": "SELECT 1"}
@@ -164,6 +190,30 @@ class TestScrubEvent:
         assert result["exception"]["values"][0]["value"] == (
             "for url 'https://api.themoviedb.org/3/movie/550'"
         )
+
+    def test_request_url_uuids_and_referer_header_are_scrubbed(self):
+        tid = uuid.uuid4()
+        mid = uuid.uuid4()
+        for header_name in ("Referer", "referer"):
+            event = {
+                "request": {
+                    "url": f"https://filmduel.up.railway.app/api/tournaments/{tid}/matches/{mid}?x=1",
+                    "headers": {
+                        header_name: "https://filmduel.up.railway.app/auth/callback?code=SECRET",
+                        "User-Agent": "ua",
+                    },
+                    "method": "GET",
+                },
+                "transaction": f"https://filmduel.up.railway.app/api/tournaments/{tid}/matches/{mid}",
+            }
+            result = _scrub_event(event, {})
+            assert result["request"]["url"] == (
+                "https://filmduel.up.railway.app/api/tournaments/[Filtered]/matches/[Filtered]"
+            )
+            assert result["request"]["headers"] == {"User-Agent": "ua"}
+            assert result["transaction"] == (
+                "https://filmduel.up.railway.app/api/tournaments/[Filtered]/matches/[Filtered]"
+            )
 
     def test_event_without_request_passes_through(self):
         event = {"message": "hello", "level": "info"}
@@ -297,6 +347,60 @@ def test_real_sdk_event_carries_no_request_body(sentry_events):
     assert not event["request"].get("data")
 
 
+def test_real_sdk_event_scrubs_path_uuids_and_referer():
+    """Real FastAPI events and spans must not carry path UUIDs or the Referer header."""
+    transport = _CapturingTransport()
+    sentry_sdk.init(
+        dsn="https://public@sentry.invalid/1",
+        transport=transport,
+        **{**SENTRY_OPTIONS, "traces_sample_rate": 1.0},
+    )
+    try:
+        app = FastAPI()
+
+        @app.get("/api/tournaments/{tid}/matches/{mid}")
+        async def _boom(tid: str, mid: str):
+            raise RuntimeError("boom")
+
+        tid = str(uuid.uuid4())
+        mid = str(uuid.uuid4())
+        referer_secret = f"referer-secret-{uuid.uuid4()}"
+        with TestClient(app, raise_server_exceptions=False) as client:
+            response = client.get(
+                f"/api/tournaments/{tid}/matches/{mid}?x=1",
+                headers={"Referer": f"https://filmduel.example/auth/callback?code={referer_secret}"},
+            )
+        assert response.status_code == 500
+
+        payload = _sent_payload(transport)
+        assert tid.encode() not in payload
+        assert mid.encode() not in payload
+        assert referer_secret.encode() not in payload
+
+        (event,) = [
+            item.payload.json
+            for env in transport.envelopes
+            for item in env.items
+            if item.type == "event"
+        ]
+        assert event["request"]["url"].endswith("/api/tournaments/[Filtered]/matches/[Filtered]")
+        assert not any(k.lower() == "referer" for k in event["request"].get("headers", {}))
+
+        spans = [
+            span
+            for env in transport.envelopes
+            for item in env.items
+            if item.type == "span"
+            for span in item.payload.json.get("items", [])
+        ]
+        assert spans
+        for span in spans:
+            assert not any("referer" in k.lower() for k in span.get("attributes", {}))
+    finally:
+        sentry_sdk.get_client().close()
+        sentry_sdk.init()
+
+
 def test_span_scrubber_redacts_urls_ids_and_query_attributes():
     """sentry-sdk 3 sends spans through before_send_span, not before_send."""
     from backend.observability import _scrub_span
@@ -309,6 +413,7 @@ def test_span_scrubber_redacts_urls_ids_and_query_attributes():
             "http.query": "api_key=secret",
             "url.query": "api_key=secret",
             "http.fragment": "frag",
+            "http.request.header.referer": ["https://filmduel.example/auth/callback?code=secret"],
             "http.response.status_code": 200,
         },
     }

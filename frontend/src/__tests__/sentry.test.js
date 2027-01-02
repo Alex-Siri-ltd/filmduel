@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as Sentry from "@sentry/react";
-import { initSentry, redactText, scrubBreadcrumb, scrubEvent } from "../lib/sentry";
+import { initSentry, redactText, redactUrl, scrubBreadcrumb, scrubEvent } from "../lib/sentry";
 
 vi.mock("@sentry/react", () => ({
   init: vi.fn(),
@@ -29,6 +29,18 @@ describe("initSentry", () => {
 });
 
 const USER_ID = "3f2b8c1e-9d4a-4b7e-8c21-5a6f0e9d1b23";
+const OTHER_ID = "9c1a2b3d-4e5f-6071-8293-a4b5c6d7e8f9";
+
+describe("redactUrl", () => {
+  it("strips query and fragment, masks /users/<id>, and masks UUIDs", () => {
+    expect(redactUrl(`/api/tournaments/${USER_ID}/matches/${OTHER_ID}?x=1`)).toBe(
+      "/api/tournaments/[Filtered]/matches/[Filtered]",
+    );
+    expect(redactUrl(`https://api.trakt.tv/users/alice/items/${USER_ID.toUpperCase()}#frag`)).toBe(
+      "https://api.trakt.tv/users/[Filtered]/items/[Filtered]",
+    );
+  });
+});
 
 describe("redactText", () => {
   it("cuts embedded URLs at the query, masks /users/<id> and filters UUIDs", () => {
@@ -53,17 +65,28 @@ describe("redactText", () => {
 });
 
 describe("scrubEvent", () => {
-  it("strips the query string, query data and Referer from the request", () => {
+  it("strips the query string, query data and Referer from the request and redacts path IDs", () => {
     const event = scrubEvent({
       request: {
-        url: "https://filmduel.example/auth/callback?code=x&state=y",
-        query_string: "code=x&state=y",
+        url: `https://filmduel.example/api/tournaments/${USER_ID}/matches/${OTHER_ID}?x=1`,
+        query_string: "x=1",
         headers: { Referer: "https://filmduel.example/?code=x", "User-Agent": "ua" },
       },
     });
-    expect(event.request.url).toBe("https://filmduel.example/auth/callback");
+    expect(event.request.url).toBe(
+      "https://filmduel.example/api/tournaments/[Filtered]/matches/[Filtered]",
+    );
     expect(event.request).not.toHaveProperty("query_string");
     expect(event.request.headers).toEqual({ "User-Agent": "ua" });
+
+    const lowercase = scrubEvent({
+      request: {
+        url: "https://filmduel.example/users/alice/profile#frag",
+        headers: { referer: "https://filmduel.example/?code=x", "User-Agent": "ua" },
+      },
+    });
+    expect(lowercase.request.url).toBe("https://filmduel.example/users/[Filtered]/profile");
+    expect(lowercase.request.headers).toEqual({ "User-Agent": "ua" });
   });
 
   it("redacts URLs and UUIDs in the message and exception values", () => {
@@ -91,18 +114,27 @@ describe("scrubEvent", () => {
 });
 
 describe("scrubBreadcrumb", () => {
-  it("strips query strings from request and navigation URLs", () => {
+  it("strips query strings and redacts path IDs from request and navigation URLs", () => {
     const fetchCrumb = scrubBreadcrumb({
       category: "fetch",
-      data: { url: "/api/movies/pair?last_pair_token=secret", method: "GET" },
+      data: { url: `/api/tournaments/${USER_ID}/matches/${OTHER_ID}?x=1`, method: "GET" },
     });
-    expect(fetchCrumb.data).toEqual({ url: "/api/movies/pair", method: "GET" });
+    expect(fetchCrumb.data).toEqual({
+      url: "/api/tournaments/[Filtered]/matches/[Filtered]",
+      method: "GET",
+    });
 
     const navCrumb = scrubBreadcrumb({
       category: "navigation",
-      data: { from: "/duel?x=1#frag", to: "/auth/callback?code=x" },
+      data: {
+        from: `/tournaments/${USER_ID}#frag`,
+        to: `/users/alice/matches/${OTHER_ID}?code=x`,
+      },
     });
-    expect(navCrumb.data).toEqual({ from: "/duel", to: "/auth/callback" });
+    expect(navCrumb.data).toEqual({
+      from: "/tournaments/[Filtered]",
+      to: "/users/[Filtered]/matches/[Filtered]",
+    });
   });
 
   it("redacts URLs and UUIDs in the message", () => {

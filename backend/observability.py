@@ -22,8 +22,9 @@ def _strip_query(url: str) -> str:
 
 
 def _redact_url(url: str) -> str:
-    """Drop the query string and fragment, and mask the account in ``/users/<id>``."""
-    return _PROVIDER_USER_PATH.sub("/users/[Filtered]", _strip_query(url))
+    """Drop the query string and fragment, mask ``/users/<id>``, and mask UUIDs."""
+    cleaned = _PROVIDER_USER_PATH.sub("/users/[Filtered]", _strip_query(url))
+    return _UUID_IN_TEXT.sub("[Filtered]", cleaned)
 
 
 def _redact_text(text: str) -> str:
@@ -144,15 +145,22 @@ def _scrub_logentry(logentry: dict) -> None:
 
 
 def _scrub_event(event: dict, hint: dict) -> dict:
-    """Strip query strings and provider account paths from every URL the event carries.
+    """Strip query strings, provider account paths, UUIDs, and Referer from the event.
 
-    Covers incoming requests (OAuth ``code``/``state``), outgoing span URLs, and
-    URLs and UUIDs embedded in log messages and exception text.
+    Covers incoming requests (OAuth ``code``/``state``, ``Referer``, and path
+    UUIDs), outgoing span URLs, and URLs and UUIDs embedded in log messages and
+    exception text.
     """
     request = event.get("request") or {}
     request.pop("query_string", None)
     if isinstance(request.get("url"), str):
         request["url"] = _redact_url(request["url"])
+    headers = request.get("headers")
+    if isinstance(headers, dict):
+        for key in [k for k in headers if isinstance(k, str) and k.lower() == "referer"]:
+            headers.pop(key, None)
+    if isinstance(event.get("transaction"), str):
+        event["transaction"] = _redact_url(event["transaction"])
     for span in event.get("spans") or []:
         _scrub_http_data(span.get("data") or {})
         if isinstance(span.get("description"), str):
@@ -167,15 +175,16 @@ def _scrub_event(event: dict, hint: dict) -> dict:
 def _scrub_span(span: dict, hint: dict) -> dict:
     """Scrub a span before it is sent (sentry-sdk 3 sends spans, not transactions).
 
-    Only the name and attributes survive ``before_send_span``. Query and fragment
-    attributes are dropped outright; every other string attribute, and the name,
-    has its URLs and UUIDs redacted like any other free text.
+    Only the name and attributes survive ``before_send_span``. Query, fragment,
+    and Referer attributes are dropped outright; every other string attribute,
+    and the name, has its URLs and UUIDs redacted like any other free text.
     """
     if isinstance(span.get("name"), str):
         span["name"] = _redact_text(span["name"])
     attributes = span.get("attributes") or {}
     for key in list(attributes):
-        if "query" in key or "fragment" in key:
+        key_lower = key.lower()
+        if "query" in key_lower or "fragment" in key_lower or "referer" in key_lower:
             del attributes[key]
         elif isinstance(attributes[key], str):
             attributes[key] = _redact_text(attributes[key])

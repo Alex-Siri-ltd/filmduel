@@ -171,7 +171,7 @@ Log lines that pair a user with preference data (film ids, duel or swipe outcome
 
 ### Requirement: Identifiers are redacted from service logs and error text
 
-UUIDs, including user ids, SHALL be removed from every log line the running web service writes and from the message and exception text of error reports, along with the query strings and provider account names of URLs in that text. In an error report's URL fields, query strings SHALL be removed from the request URL and from outgoing-call URLs, and provider account names from outgoing-call URLs.
+UUIDs, including user ids, SHALL be removed from every log line the running web service writes and from the message and exception text of error reports, along with the query strings and provider account names of URLs in that text. In an error report's URL fields (request URLs, outgoing-call URLs and breadcrumb URLs), query strings, fragments, provider account names and UUIDs SHALL be removed, and the `Referer` request header SHALL be removed from reported events and spans.
 
 #### Scenario: Failed provider request
 - GIVEN a request to a user's Trakt watch history that fails

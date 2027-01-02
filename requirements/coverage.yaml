@@ -66,14 +66,14 @@ coverage:
   notes: misfire_grace_time and env overrides for tournament LLM/suggestion/feedback windows untested.
 - id: FD-012
   status: partial
-  code_paths: ['backend/main.py:50-73', 'backend/main.py:93-156', 'backend/main.py:211-243']
+  code_paths: ['backend/observability.py:13-37', 'backend/observability.py:114-215', 'backend/main.py:56-57', 'backend/main.py:112-146']
   test_paths: [backend/tests/test_sentry_scrub.py, backend/tests/test_validation_handler.py]
-  notes: Scrubbers exercised; send_default_pii=False and main.py init options never asserted.
+  notes: Scrubbers and SENTRY_OPTIONS exercised end-to-end; main.py conditional SENTRY_DSN init wiring not directly asserted.
 - id: FD-069
-  status: partial
-  code_paths: ['frontend/src/lib/sentry.js:8-61', 'frontend/src/main.jsx:4-16']
+  status: covered
+  code_paths: ['frontend/src/lib/sentry.js:8-67', 'frontend/src/main.jsx:4-16']
   test_paths: [frontend/src/__tests__/sentry.test.js]
-  notes: Lowercase referer deletion and URL with '#' but no '?' untested.
+  notes: initSentry, redactUrl, redactText, scrubEvent (including both Referer/referer headers and fragment-only URLs), and scrubBreadcrumb covered.
 - id: FD-064
   status: stale
   code_paths: ['backend/services/duel_rejections.py:17-75', 'backend/routers/duels.py:53-78', 'backend/main.py:231-232']

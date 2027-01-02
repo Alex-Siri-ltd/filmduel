@@ -177,21 +177,21 @@ requirements:
 
   - id: FD-012
     title: Sensitive-data scrubbing in error tracking
-    statement: "When an event, transaction or breadcrumb is reported to Sentry, the system shall send no default PII, stack-frame local variables or request bodies, and shall strip query strings and fragments from request, span and HTTP breadcrumb URLs and mask the account segment of /users/<id> paths as '/users/[Filtered]'."
+    statement: "When an event, span or breadcrumb is reported to Sentry, the system shall send no default PII, stack-frame local variables or request bodies, shall remove the Referer request header from reported events and spans, and shall strip query strings and fragments from request, span and HTTP breadcrumb URLs while masking the account segment of /users/<id> paths as '/users/[Filtered]' and every UUID as '[Filtered]'."
     category: non-functional
     priority: must
     status: active
     source: back-ported
     acceptance:
-      - "sentry_sdk is initialised with send_default_pii=False, include_local_variables=False and max_request_body_size='never'"
-      - "before_send and before_send_transaction drop request.query_string and redact request and span URLs; before_breadcrumb drops http.query/http.fragment and redacts the breadcrumb URL"
-      - "Redaction removes the query string and fragment and masks /users/<id> as /users/[Filtered]"
+      - "sentry_sdk is initialised via SENTRY_OPTIONS with data_collection opt-outs (user_info=False, cookies off, http_bodies=[], url_query_params off, database_query_data=False, stack_frame_variables=False) and max_request_body_size='never'"
+      - "before_send drops request.query_string and any case of the Referer header from request.headers, redacts request.url, event.transaction and span URLs/descriptions, and redacts logentry and exception text; before_send_span drops query, fragment and Referer attributes and redacts span names and string attributes; before_breadcrumb drops http.query/http.fragment and redacts breadcrumb URLs and messages"
+      - "URL redaction (_redact_url) removes the query string and fragment, masks /users/<id> as /users/[Filtered], and masks every UUID (any case) as [Filtered]"
       - "Pydantic validation-error 'input' values are stripped before logging"
-    notes: "Sentry is enabled only when SENTRY_DSN is set; traces_sample_rate=0.1."
+    notes: "Pinned by backend/tests/test_sentry_scrub.py and backend/tests/test_validation_handler.py. Implemented in backend/observability.py (_redact_url, _redact_text, _scrub_http_data, _scrub_breadcrumb, _scrub_logentry, _scrub_event, _scrub_span, SENTRY_OPTIONS) and backend/main.py (sentry_sdk.init, _scrub_validation_errors). Sentry is enabled only when SENTRY_DSN is set; traces_sample_rate=0.1."
 
   - id: FD-069
     title: Sensitive-data scrubbing in frontend error tracking
-    statement: "When VITE_SENTRY_DSN is configured, the SPA shall initialize Sentry with sendDefaultPii disabled and console and DOM breadcrumbs disabled, and shall strip query strings and fragments from reported event request URLs and from breadcrumb url/from/to fields, remove the query data and Referer header from reported event requests, and redact every URL (query string and fragment stripped, /users/<id> masked as '/users/[Filtered]') and UUID (as '[Filtered]') embedded in event messages, exception values and breadcrumb messages."
+    statement: "When VITE_SENTRY_DSN is configured, the SPA shall initialize Sentry with sendDefaultPii disabled and console and DOM breadcrumbs disabled, shall redact reported event request URLs and breadcrumb url/from/to fields (query string and fragment stripped, /users/<id> masked as '/users/[Filtered]', UUIDs masked as '[Filtered]'), remove the query data and Referer header from reported event requests, and redact every URL and UUID embedded in event messages, exception values and breadcrumb messages."
     category: non-functional
     priority: must
     status: active
@@ -199,11 +199,12 @@ requirements:
     acceptance:
       - "initSentry with an empty DSN returns false and does not call Sentry.init"
       - "With a DSN, Sentry.init receives sendDefaultPii=false, beforeSend=scrubEvent, beforeBreadcrumb=scrubBreadcrumb, and breadcrumbsIntegration({console: false, dom: false})"
-      - "scrubEvent cuts request.url at the first '?' or '#', deletes request.query_string and the Referer/referer header, keeps other headers, and leaves events without a request unchanged"
-      - "scrubBreadcrumb cuts the url, from and to breadcrumb data fields at the first '?' or '#' and keeps other fields"
-      - "redactText cuts each embedded http(s) URL at the first '?' or '#', masks /users/<id> in it as /users/[Filtered], and replaces each UUID (any case) with [Filtered]"
+      - "redactUrl cuts a URL at the first '?' or '#', masks /users/<id> as /users/[Filtered], and replaces each UUID (any case) with [Filtered]"
+      - "scrubEvent applies redactUrl to request.url, deletes request.query_string and any case of the Referer header, keeps other headers, and leaves events without a request unchanged"
+      - "scrubBreadcrumb applies redactUrl to the url, from and to breadcrumb data fields and keeps other fields"
+      - "redactText applies redactUrl to each embedded http(s) URL and replaces each UUID (any case) with [Filtered]"
       - "scrubEvent applies redactText to event.message and every exception value; scrubBreadcrumb applies it to the breadcrumb message"
-    notes: "Pinned by frontend/src/__tests__/sentry.test.js (initSentry: does nothing without a DSN, initialises with PII off, scrubbing, and no DOM/console breadcrumbs; redactText; scrubEvent; scrubBreadcrumb). Implemented in frontend/src/lib/sentry.js (stripQuery, redactText, scrubEvent, scrubBreadcrumb, initSentry), called from frontend/src/main.jsx, which also routes React's uncaught, caught and recoverable errors to Sentry.reactErrorHandler only when initSentry returns true. The frontend counterpart of FD-012: query strings carry OAuth code/state and pair tokens, and DOM/console text can contain film titles, which are preference data. VITE_SENTRY_DSN is baked in at build time (Dockerfile ARG, empty by default, which disables frontend Sentry). redactText ports the backend's _redact_text (backend/observability.py, issue #982). Unlike FD-012 it does not mask /users/<id> in the structured request and breadcrumb URL fields, and no tracing sample rate is set, so no transactions are sent."
+    notes: "Pinned by frontend/src/__tests__/sentry.test.js (initSentry: does nothing without a DSN, initialises with PII off, scrubbing, and no DOM/console breadcrumbs; redactUrl; redactText; scrubEvent; scrubBreadcrumb). Implemented in frontend/src/lib/sentry.js (stripQuery, redactUrl, redactText, scrubEvent, scrubBreadcrumb, initSentry), called from frontend/src/main.jsx, which also routes React's uncaught, caught and recoverable errors to Sentry.reactErrorHandler only when initSentry returns true. The frontend counterpart of FD-012: query strings carry OAuth code/state and pair tokens, path segments carry record UUIDs, and DOM/console text can contain film titles, which are preference data. VITE_SENTRY_DSN is baked in at build time (Dockerfile ARG, empty by default, which disables frontend Sentry). redactUrl and redactText mirror the backend's _redact_url and _redact_text (backend/observability.py, issues #982 and #1108); structured request and breadcrumb URL fields now receive the same query/fragment, /users/<id>, and UUID masking as the backend. No tracing sample rate is set, so no transactions are sent."
 
   - id: FD-064
     title: Duel-rejection logging and spike alerting
