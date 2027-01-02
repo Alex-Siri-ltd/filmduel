@@ -59,6 +59,12 @@ from backend.utils.cookies import (
     OAUTH_STATE_COOKIE,
     cookie_name,
 )
+from backend.utils.tokens import (
+    JWT_ALGORITHM,
+    JWT_AUDIENCE,
+    JWT_ISSUER,
+    decode_session_jwt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -67,10 +73,7 @@ _SIMKL_TOKEN_DEFAULT_TTL_SECONDS = 31536000
 
 router = APIRouter(tags=["auth"])
 
-JWT_ALGORITHM = "HS256"
 JWT_EXPIRY_HOURS = 72  # 3-day absolute lifetime per issued token
-JWT_ISSUER = JWT_AUDIENCE = "filmduel"
-JWT_REQUIRED_CLAIMS = ["exp", "iat"]
 REFRESH_INTERVAL = timedelta(hours=12)  # re-issue cookie at most once per 12h
 SESSION_MAX_LIFETIME = timedelta(days=30)  # absolute hard cap on total session lifetime
 
@@ -105,37 +108,6 @@ def create_jwt(
     if revocation_mark is not None:
         payload["rev"] = revocation_mark
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=JWT_ALGORITHM)
-
-
-def decode_session_jwt(token: str, settings: Settings) -> tuple[dict, bool]:
-    """Verify a session JWT signed with SECRET_KEY or, for the smoke user only,
-    with SMOKE_SESSION_KEY, so the post-deploy smoke test never holds SECRET_KEY (#794).
-    Returns (payload, smoke); smoke marks the second path so admin routes can
-    refuse it (#971).
-    """
-    verify = dict(
-        algorithms=[JWT_ALGORITHM],
-        issuer=JWT_ISSUER,
-        audience=JWT_AUDIENCE,
-        options={"require": JWT_REQUIRED_CLAIMS},
-    )
-    try:
-        return jwt.decode(token, settings.SECRET_KEY, **verify), False
-    except jwt.InvalidSignatureError:
-        if not settings.SMOKE_SESSION_KEY:
-            raise
-    payload = jwt.decode(token, settings.SMOKE_SESSION_KEY, **verify)
-    if not _is_smoke_user(payload.get("sub"), settings):
-        raise jwt.InvalidTokenError("smoke session key is valid for the smoke user only")
-    return payload, True
-
-
-def _is_smoke_user(sub: object, settings: Settings) -> bool:
-    # The CI secret may spell the UUID in any case; SMOKE_USER_ID is canonical.
-    try:
-        return uuid.UUID(str(sub)) == uuid.UUID(settings.SMOKE_USER_ID)
-    except ValueError:
-        return False
 
 
 def set_session_cookie(
