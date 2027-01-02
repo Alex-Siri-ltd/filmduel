@@ -17,6 +17,7 @@ from starlette.requests import Request
 
 from backend.config import Settings, get_settings
 from backend.utils.cookies import COOKIE_NAME, cookie_name
+from backend.utils.tokens import decode_session_jwt
 
 logger = logging.getLogger(__name__)
 
@@ -63,27 +64,22 @@ def _client_ip(request: Request) -> str:
 def _rate_limit_key(request: Request) -> str:
     """Per-user key when authenticated, falling back to ``_client_ip``.
 
-    The cookie carries an HS256 JWT; we decode it without re-validating
-    issuer/audience (those are checked by get_current_user_id on the
-    downstream dependency). If decode fails we fall back to IP — the
-    underlying request will be rejected with 401 by the route handler anyway.
-    Keying on user ID prevents a single user from cycling IPs to bypass limits.
-    The cookie is looked up under the same ``__Host-`` rule the issuer applies.
+    Verifies the session cookie with ``decode_session_jwt`` (signature,
+    issuer, audience, required claims, and smoke-key fallback for the smoke
+    user — no DB revocation check). Invalid tokens fall back to IP; the
+    route's auth dependency still rejects them with 401. Keying on user ID
+    prevents a single user from cycling IPs to bypass limits. The cookie is
+    looked up under the same ``__Host-`` rule the issuer applies.
     """
     settings = get_settings()
     token = request.cookies.get(cookie_name(COOKIE_NAME, settings.cookie_secure))
     if token:
         try:
-            payload = jwt.decode(
-                token,
-                settings.SECRET_KEY,
-                algorithms=["HS256"],
-                options={"verify_aud": False, "verify_iss": False},
-            )
+            payload, _ = decode_session_jwt(token, settings)
             sub = payload.get("sub")
-            if sub:
+            if isinstance(sub, str) and sub:
                 return f"user:{sub}"
-        except jwt.PyJWTError:
+        except (jwt.PyJWTError, ValueError):
             pass
     return f"ip:{_client_ip(request)}"
 

@@ -21,6 +21,8 @@ from slowapi.errors import RateLimitExceeded
 from starlette.requests import Request
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
+from backend.config import Settings
+from backend.duel_smoke import mint_session_jwt
 from backend.rate_limit import (
     HEALTH_PATH,
     _build_limiter,
@@ -31,6 +33,24 @@ from backend.rate_limit import (
     record_empty_suggestions,
 )
 from backend.utils.cookies import COOKIE_NAME, cookie_name
+
+_TEST_SECRET = "test-secret-key-for-unit-tests!!"
+_SMOKE_KEY = "smoke-session-key-for-unit-tests"
+_SMOKE_USER_ID = "550e8400-e29b-41d4-a716-446655440000"
+
+
+def _make_settings(*, secure: bool = False, smoke: bool = False) -> Settings:
+    extra = (
+        {"SMOKE_SESSION_KEY": _SMOKE_KEY, "SMOKE_USER_ID": _SMOKE_USER_ID}
+        if smoke
+        else {}
+    )
+    return Settings(
+        SECRET_KEY=_TEST_SECRET,
+        DATABASE_URL="postgresql+asyncpg://localhost/test",
+        SECURE_COOKIES=secure,
+        **extra,
+    )
 
 
 def _make_request(cookie_value=None, client_ip="1.2.3.4", secure=False, headers=None):
@@ -43,19 +63,29 @@ def _make_request(cookie_value=None, client_ip="1.2.3.4", secure=False, headers=
     return request
 
 
-def _make_valid_token(sub: str, secret: str = "test-secret") -> str:
-    return jwt.encode(
-        {"sub": sub, "exp": time.time() + 3600}, secret, algorithm="HS256"
-    )
+def _make_valid_token(
+    sub: str | None = "user-123",
+    secret: str = _TEST_SECRET,
+    **overrides,
+) -> str:
+    now = time.time()
+    payload: dict = {
+        "iss": "filmduel",
+        "aud": "filmduel",
+        "iat": now,
+        "exp": now + 3600,
+    }
+    if sub is not None:
+        payload["sub"] = sub
+    payload.update(overrides)
+    return jwt.encode(payload, secret, algorithm="HS256")
 
 
 def test_rate_limit_key_authenticated_user_returns_user_key():
     """Valid JWT cookie should return user:{sub} key."""
     token = _make_valid_token("user-123")
     request = _make_request(cookie_value=token)
-    with patch("backend.rate_limit.get_settings") as mock_settings:
-        mock_settings.return_value.SECRET_KEY = "test-secret"
-        mock_settings.return_value.cookie_secure = False
+    with patch("backend.rate_limit.get_settings", return_value=_make_settings()):
         key = _rate_limit_key(request)
     assert key == "user:user-123"
 
@@ -63,9 +93,7 @@ def test_rate_limit_key_authenticated_user_returns_user_key():
 def test_rate_limit_key_invalid_jwt_falls_back_to_ip():
     """Malformed JWT cookie should fall back to IP-based key."""
     request = _make_request(cookie_value="not-a-jwt", client_ip="10.0.0.1")
-    with patch("backend.rate_limit.get_settings") as mock_settings:
-        mock_settings.return_value.SECRET_KEY = "test-secret"
-        mock_settings.return_value.cookie_secure = False
+    with patch("backend.rate_limit.get_settings", return_value=_make_settings()):
         key = _rate_limit_key(request)
     assert key == "ip:10.0.0.1"
 
@@ -74,9 +102,7 @@ def test_rate_limit_key_secure_reads_host_prefixed_cookie():
     """With Secure cookies on, the JWT lives under __Host-filmduel_session."""
     token = _make_valid_token("user-123")
     request = _make_request(cookie_value=token, secure=True)
-    with patch("backend.rate_limit.get_settings") as mock_settings:
-        mock_settings.return_value.SECRET_KEY = "test-secret"
-        mock_settings.return_value.cookie_secure = True
+    with patch("backend.rate_limit.get_settings", return_value=_make_settings(secure=True)):
         key = _rate_limit_key(request)
     assert key == "user:user-123"
 
@@ -85,9 +111,7 @@ def test_rate_limit_key_secure_ignores_unprefixed_cookie():
     """With Secure cookies on, a bare-named session cookie does not key by user."""
     token = _make_valid_token("user-123")
     request = _make_request(cookie_value=token, client_ip="9.9.9.9", secure=False)
-    with patch("backend.rate_limit.get_settings") as mock_settings:
-        mock_settings.return_value.SECRET_KEY = "test-secret"
-        mock_settings.return_value.cookie_secure = True
+    with patch("backend.rate_limit.get_settings", return_value=_make_settings(secure=True)):
         key = _rate_limit_key(request)
     assert key == "ip:9.9.9.9"
 
@@ -101,26 +125,82 @@ def test_rate_limit_key_no_cookie_falls_back_to_ip():
 
 def test_rate_limit_key_jwt_missing_sub_falls_back_to_ip():
     """JWT without 'sub' claim should fall back to IP."""
-    token = jwt.encode({"data": "no-sub"}, "test-secret", algorithm="HS256")
+    token = _make_valid_token(sub=None)
     request = _make_request(cookie_value=token, client_ip="5.5.5.5")
-    with patch("backend.rate_limit.get_settings") as mock_settings:
-        mock_settings.return_value.SECRET_KEY = "test-secret"
-        mock_settings.return_value.cookie_secure = False
+    with patch("backend.rate_limit.get_settings", return_value=_make_settings()):
         key = _rate_limit_key(request)
     assert key == "ip:5.5.5.5"
 
 
 def test_rate_limit_key_expired_jwt_falls_back_to_ip():
     """Expired JWT should fall back to IP-based key."""
+    token = _make_valid_token("user-abc", exp=time.time() - 3600)
+    request = _make_request(cookie_value=token, client_ip="7.7.7.7")
+    with patch("backend.rate_limit.get_settings", return_value=_make_settings()):
+        key = _rate_limit_key(request)
+    assert key == "ip:7.7.7.7"
+
+
+def test_rate_limit_key_smoke_token_returns_smoke_user_key():
+    """A smoke-session token gets the smoke user's bucket, matching decode_session_jwt."""
+    token = mint_session_jwt(_SMOKE_USER_ID, _SMOKE_KEY)
+    request = _make_request(cookie_value=token, client_ip="8.8.8.8")
+    with patch("backend.rate_limit.get_settings", return_value=_make_settings(smoke=True)):
+        key = _rate_limit_key(request)
+    assert key == f"user:{_SMOKE_USER_ID}"
+
+
+def test_rate_limit_key_smoke_token_for_other_user_falls_back_to_ip():
+    """SMOKE_SESSION_KEY is valid for SMOKE_USER_ID only."""
+    other_user = "11111111-2222-3333-4444-555555555555"
+    token = mint_session_jwt(other_user, _SMOKE_KEY)
+    request = _make_request(cookie_value=token, client_ip="8.8.8.8")
+    with patch("backend.rate_limit.get_settings", return_value=_make_settings(smoke=True)):
+        key = _rate_limit_key(request)
+    assert key == "ip:8.8.8.8"
+
+
+def test_rate_limit_key_smoke_token_when_smoke_key_unset_falls_back_to_ip():
+    """Smoke-signed token falls back to IP when SMOKE_SESSION_KEY is not configured."""
+    token = mint_session_jwt(_SMOKE_USER_ID, _SMOKE_KEY)
+    request = _make_request(cookie_value=token, client_ip="8.8.8.8")
+    with patch("backend.rate_limit.get_settings", return_value=_make_settings(smoke=False)):
+        key = _rate_limit_key(request)
+    assert key == "ip:8.8.8.8"
+
+
+def test_rate_limit_key_wrong_audience_falls_back_to_ip():
+    """JWT with the wrong aud claim must fall back to IP."""
+    token = _make_valid_token("user-123", aud="other-app")
+    request = _make_request(cookie_value=token, client_ip="7.7.7.7")
+    with patch("backend.rate_limit.get_settings", return_value=_make_settings()):
+        key = _rate_limit_key(request)
+    assert key == "ip:7.7.7.7"
+
+
+def test_rate_limit_key_wrong_issuer_falls_back_to_ip():
+    """JWT with the wrong iss claim must fall back to IP."""
+    token = _make_valid_token("user-123", iss="other-app")
+    request = _make_request(cookie_value=token, client_ip="7.7.7.7")
+    with patch("backend.rate_limit.get_settings", return_value=_make_settings()):
+        key = _rate_limit_key(request)
+    assert key == "ip:7.7.7.7"
+
+
+def test_rate_limit_key_missing_iat_falls_back_to_ip():
+    """JWT missing a required claim (iat) must fall back to IP."""
     token = jwt.encode(
-        {"sub": "user-abc", "exp": time.time() - 3600},
-        "test-secret",
+        {
+            "sub": "user-123",
+            "iss": "filmduel",
+            "aud": "filmduel",
+            "exp": time.time() + 3600,
+        },
+        _TEST_SECRET,
         algorithm="HS256",
     )
     request = _make_request(cookie_value=token, client_ip="7.7.7.7")
-    with patch("backend.rate_limit.get_settings") as mock_settings:
-        mock_settings.return_value.SECRET_KEY = "test-secret"
-        mock_settings.return_value.cookie_secure = False
+    with patch("backend.rate_limit.get_settings", return_value=_make_settings()):
         key = _rate_limit_key(request)
     assert key == "ip:7.7.7.7"
 

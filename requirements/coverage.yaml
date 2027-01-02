@@ -146,7 +146,7 @@ coverage:
   notes: Never-seen=false/NULL only checked by prefix.
 - id: FD-025
   status: covered
-  code_paths: ['backend/utils/tokens.py:16-34', 'backend/routers/movies.py:57-91', 'backend/routers/duels.py:53-60']
+  code_paths: ['backend/utils/tokens.py:24-46', 'backend/routers/movies.py:57-91', 'backend/routers/duels.py:53-60']
   test_paths: ['backend/tests/test_duel_router.py::TestSubmitDuel']
   notes: Invalid, mismatched, missing, other-user and expired tokens asserted.
 - id: FD-063
@@ -241,7 +241,7 @@ coverage:
   notes: completed_at never asserted; no code for later-round bye auto-resolve (unreachable under 2x cap).
 - id: FD-041
   status: partial
-  code_paths: ['backend/services/tournament.py:27-81', 'backend/services/curator.py:54-188', 'backend/routers/tournaments.py:191-406', 'backend/rate_limit.py:111-133']
+  code_paths: ['backend/services/tournament.py:27-81', 'backend/services/curator.py:54-188', 'backend/routers/tournaments.py:191-406', 'backend/rate_limit.py:115-135']
   test_paths: [backend/tests/test_consent_guard.py, backend/tests/test_tournaments_router.py, 'backend/tests/test_retention.py:129-160']
   notes: No-partial-on-failure, literal 50/day and 180-day default untested; fewer picks than bracket_size padded with byes.
 - id: FD-075
@@ -286,12 +286,12 @@ coverage:
   notes: nosniff, X-Frame-Options, Referrer-Policy, CSP source lists other than connect-src, and SPA-response headers untested.
 - id: FD-046
   status: partial
-  code_paths: ['backend/rate_limit.py:32-108', 'entrypoint.sh:43-68']
+  code_paths: ['backend/rate_limit.py:29-110', 'entrypoint.sh:43-68']
   test_paths: [backend/tests/test_rate_limit.py, backend/tests/test_rate_limiting.py]
   notes: entrypoint --forwarded-allow-ips behaviour untested.
 - id: FD-077
   status: covered
-  code_paths: ['backend/config.py:402-413', 'backend/rate_limit.py:22-108', 'backend/main.py:168-187']
+  code_paths: ['backend/config.py:402-413', 'backend/rate_limit.py:25-110', 'backend/main.py:168-187']
   test_paths: [backend/tests/test_rate_limit.py, backend/tests/test_config.py]
   notes: Storage URI validation and startup warning asserted.
 - id: FD-047
@@ -311,7 +311,7 @@ coverage:
   notes: No URL is built from a username any more (fixed /users/me paths); URL-encoding mechanism in statement does not exist.
 - id: FD-062
   status: partial
-  code_paths: ['backend/config.py:60-273', 'backend/routers/auth.py:90-116', 'backend/routers/auth.py:198-215']
+  code_paths: ['backend/config.py:60-273', 'backend/utils/tokens.py:49-77', 'backend/routers/auth.py:196-244']
   test_paths: [backend/tests/test_config.py, backend/tests/test_auth.py]
   notes: Non-UUID-subject case asserts 401 but not 'Invalid session' detail.
 - id: FD-065

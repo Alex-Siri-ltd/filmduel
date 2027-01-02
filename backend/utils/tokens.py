@@ -1,19 +1,31 @@
-"""Shared pair-token encode/decode utilities.
+"""Shared token utilities: pair tokens and session JWT verification.
 
 A pair token binds the issuing user and the two served movie IDs so that
 POST /api/duels only accepts pairs the server offered to that same user. It
 expires after PAIR_TOKEN_TTL_SECONDS on that path; GET /api/movies/pair reads
 the same token back as an anti-repeat hint, where age does not matter.
+
+Session JWT decoding lives here so both routers/auth.py and rate_limit.py
+verify session cookies identically without creating an import cycle.
 """
 
 from __future__ import annotations
 
+import uuid
+
+import jwt
+
+from backend.config import Settings
 from backend.services.token_crypto import TokenPurpose, decrypt_token, encrypt_token
 
 # The client prefetches the next pair as soon as one is shown, so a token is
 # roughly two deliberations old at submit. 15 minutes covers that while
 # bounding how long a served pair can be resubmitted.
 PAIR_TOKEN_TTL_SECONDS = 900
+
+JWT_ALGORITHM = "HS256"
+JWT_ISSUER = JWT_AUDIENCE = "filmduel"
+JWT_REQUIRED_CLAIMS = ["exp", "iat"]
 
 
 def encode_pair_token(id_a: str, id_b: str, *, user_id: str) -> str:
@@ -32,3 +44,34 @@ def decode_pair_token(
     if len(parts) != 3 or parts[0] != user_id:
         return None
     return {parts[1], parts[2]}
+
+
+def _is_smoke_user(sub: object, settings: Settings) -> bool:
+    # The CI secret may spell the UUID in any case; SMOKE_USER_ID is canonical.
+    try:
+        return uuid.UUID(str(sub)) == uuid.UUID(settings.SMOKE_USER_ID)
+    except ValueError:
+        return False
+
+
+def decode_session_jwt(token: str, settings: Settings) -> tuple[dict, bool]:
+    """Verify a session JWT signed with SECRET_KEY or, for the smoke user only,
+    with SMOKE_SESSION_KEY, so the post-deploy smoke test never holds SECRET_KEY (#794).
+    Returns (payload, smoke); smoke marks the second path so admin routes can
+    refuse it (#971).
+    """
+    verify = dict(
+        algorithms=[JWT_ALGORITHM],
+        issuer=JWT_ISSUER,
+        audience=JWT_AUDIENCE,
+        options={"require": JWT_REQUIRED_CLAIMS},
+    )
+    try:
+        return jwt.decode(token, settings.SECRET_KEY, **verify), False
+    except jwt.InvalidSignatureError:
+        if not settings.SMOKE_SESSION_KEY:
+            raise
+    payload = jwt.decode(token, settings.SMOKE_SESSION_KEY, **verify)
+    if not _is_smoke_user(payload.get("sub"), settings):
+        raise jwt.InvalidTokenError("smoke session key is valid for the smoke user only")
+    return payload, True
