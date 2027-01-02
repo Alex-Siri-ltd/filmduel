@@ -122,6 +122,9 @@ async def accept_consent(
             status_code=400,
             detail=f"Unrecognized policy version. Expected '{CURRENT_PRIVACY_POLICY_VERSION}'.",
         )
+    # Lock and re-read the user row so concurrent consent, retry, and sync
+    # requests cannot decide from the stale snapshot loaded by get_current_user.
+    await db.refresh(current_user, with_for_update=True)
     now = datetime.now(timezone.utc)
     should_start = should_start_on_consent(
         current_user.privacy_policy_accepted,
@@ -178,6 +181,7 @@ async def retry_pool_import(
 
     A no-op while an import is still running.
     """
+    await db.refresh(current_user, with_for_update=True)
     now = datetime.now(timezone.utc)
     if (
         effective_status(
@@ -400,8 +404,25 @@ async def sync_providers(
 ):
     """Trigger a manual re-sync, bypassing the 1-hour cooldown.
 
-    Rate limited to 3 calls per hour per user.
+    Rate limited to 3 calls per hour per user. Returns 409 while a background
+    library import is in progress.
     """
+    # Lock and re-read to serialize the status check against concurrent import
+    # starts; populate_movie_pool commits before calling providers so the row
+    # lock is not held across provider HTTP requests.
+    await db.refresh(current_user, with_for_update=True)
+    if (
+        effective_status(
+            current_user.pool_import_status,
+            current_user.pool_import_started_at,
+            datetime.now(timezone.utc),
+        )
+        == "importing"
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Library import already in progress",
+        )
 
     # Count movies before sync so we can report new additions
     before_count = await db.scalar(
