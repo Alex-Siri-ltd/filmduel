@@ -45,12 +45,17 @@ When a session ends and the next action is still swipe, the summary SHALL be sho
 
 ### Requirement: Results are submitted together
 
-The results of a session SHALL be submitted in one request and SHALL return the seen and unseen counts and the next action. Only titles still unclassified in the user's library SHALL be updated; others SHALL be skipped without failing the submission, and a title listed twice SHALL count once. A user SHALL be able to classify at most 2000 titles in any 24 hours; a submission over that cap SHALL be refused whole.
+The results of a session SHALL be submitted in one request and SHALL return the seen and unseen counts and the next action. Only titles still unclassified in the user's library SHALL be updated; others SHALL be skipped without failing the submission, and a title listed twice SHALL count once. A user SHALL be able to classify at most 2000 titles in any 24 hours; a submission over that cap SHALL be refused whole. When a submission fails, the user SHALL be shown an error and SHALL be able to resend the same answers without swiping the cards again.
 
 #### Scenario: Stale card
 - GIVEN a session in which one title was classified meanwhile through a duel
 - WHEN the session is submitted
 - THEN that title is skipped and the other nine are recorded
+
+#### Scenario: Submission fails
+- GIVEN the user has answered every card in a session
+- WHEN the submission fails and the user retries it
+- THEN each card's answer is sent once and the summary replaces the error
 
 ### Requirement: Titles marked not seen never come back
 
