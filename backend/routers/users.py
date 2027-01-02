@@ -24,7 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import get_settings
 from backend.db import get_db
 from backend.rate_limit import limiter
-from backend.db_models import FeedbackReport, User, UserMovie
+from backend.db_models import (
+    FeedbackReport,
+    User,
+    UserMovie,
+    provider_tokens_withheld,
+)
 from backend.routers.auth import (
     CURRENT_PRIVACY_POLICY_VERSION,
     delete_session_cookie,
@@ -47,9 +52,8 @@ from backend.services.pool_import import (
     should_start_on_consent,
     start_import,
 )
+from backend.services.retention import revoke_provider_tokens
 from backend.services.tmdb import backfill_posters_background
-from backend.services.trakt import TraktClient
-from backend.services.simkl import SimklClient
 
 logger = logging.getLogger(__name__)
 
@@ -113,9 +117,12 @@ async def accept_consent(
     """Record that the user has accepted the privacy policy (GDPR consent).
 
     The first acceptance also starts the initial provider import in the
-    background; its progress is reported as pool_import_status. Re-accepting
-    after a withdrawal starts no import if one began within SYNC_COOLDOWN, so a
-    withdraw/accept loop cannot outpace retry_pool_import (#969).
+    background; its progress is reported as pool_import_status. In a smoke-key
+    session, provider tokens are withheld so the import is skipped and
+    pool_import_status is left unchanged (stamping no status on first consent).
+    Re-accepting after a withdrawal starts no import if one began within
+    SYNC_COOLDOWN, so a withdraw/accept loop cannot outpace retry_pool_import
+    (#969).
     """
     if body.version != CURRENT_PRIVACY_POLICY_VERSION:
         raise HTTPException(
@@ -123,7 +130,7 @@ async def accept_consent(
             detail=f"Unrecognized policy version. Expected '{CURRENT_PRIVACY_POLICY_VERSION}'.",
         )
     now = datetime.now(timezone.utc)
-    should_start = should_start_on_consent(
+    should_start = not provider_tokens_withheld.get() and should_start_on_consent(
         current_user.privacy_policy_accepted,
         current_user.pool_import_started_at,
         now,
@@ -180,7 +187,8 @@ async def retry_pool_import(
     """
     now = datetime.now(timezone.utc)
     if (
-        effective_status(
+        provider_tokens_withheld.get()
+        or effective_status(
             current_user.pool_import_status,
             current_user.pool_import_started_at,
             now,
@@ -207,22 +215,11 @@ async def delete_account(
 ):
     """Delete the authenticated user's account (GDPR Art. 17).
 
-    Best-effort revokes the Trakt access token at the upstream, then
+    Best-effort revokes the Trakt and SIMKL access tokens at the upstream, then
     cascade-deletes the User row (and all dependent rows via ON DELETE CASCADE).
     """
     settings = get_settings()
-    if current_user.trakt_access_token:
-        trakt_client = TraktClient(client_id=settings.TRAKT_CLIENT_ID)
-        await trakt_client.revoke_token(
-            current_user.trakt_access_token,
-            client_secret=settings.TRAKT_CLIENT_SECRET,
-        )
-    if current_user.simkl_access_token:
-        simkl_client = SimklClient(client_id=settings.SIMKL_CLIENT_ID)
-        await simkl_client.revoke_token(
-            current_user.simkl_access_token,
-            client_secret=settings.SIMKL_CLIENT_SECRET,
-        )
+    await revoke_provider_tokens(current_user)
 
     await db.execute(delete(User).where(User.id == current_user.id))
     await db.commit()

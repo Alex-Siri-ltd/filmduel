@@ -186,6 +186,8 @@ def test_export_and_deletion_stay_reachable_after_withdrawal():
     fake_user = _consented_user()
     fake_user.trakt_access_token = None
     fake_user.simkl_access_token = None
+    fake_user.trakt_access_token_enc = None
+    fake_user.simkl_access_token_enc = None
     mock_db = AsyncMock()
 
     app.dependency_overrides[get_current_user] = lambda: fake_user
