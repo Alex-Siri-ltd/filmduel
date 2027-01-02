@@ -100,7 +100,14 @@ def test_malformed_body_is_accepted_silently(caplog, content):
     assert "csp_violation" not in caplog.text
 
 
-def test_deeply_nested_body_is_accepted_silently(caplog):
+def test_deeply_nested_body_is_accepted_silently(caplog, monkeypatch):
+    # CPython's C JSON decoder overflows based on the thread stack limit (more
+    # than 64 KiB on 16 MiB stacks), so inject RecursionError directly rather
+    # than relying on host ulimit -s.
+    def _overflow(*_args, **_kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr("starlette.requests.json.loads", _overflow)
     r = client.post(
         "/api/csp-report",
         content=b"[" * DEFAULT_MAX_BODY_BYTES,
