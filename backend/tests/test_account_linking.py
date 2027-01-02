@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from sqlalchemy import Select
 
@@ -48,6 +49,46 @@ def trakt(monkeypatch) -> AsyncMock:
     client = AsyncMock()
     monkeypatch.setattr("backend.services.clients.TraktClient", lambda **_: client)
     return client
+
+
+def _unauthorized() -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://api.trakt.tv/users/settings")
+    return httpx.HTTPStatusError(
+        "401", request=request, response=httpx.Response(401, request=request)
+    )
+
+
+class _ExpiredTokenTrakt:
+    """Trakt that rejects the stored access token and answers a refresh."""
+
+    def __init__(self):
+        self.owner = "uuid-alice"
+        self.refresh_result: dict | Exception = {"access_token": "refreshed-access"}
+        self.refreshed: list[str] = []
+
+    def client(self, access_token: str | None = None, **_) -> AsyncMock:
+        async def get_profile():
+            if access_token == "refreshed-access":
+                return _profile(self.owner)
+            raise _unauthorized()
+
+        async def refresh_token(token, **_):
+            self.refreshed.append(token)
+            if isinstance(self.refresh_result, Exception):
+                raise self.refresh_result
+            return self.refresh_result
+
+        client = AsyncMock()
+        client.get_profile.side_effect = get_profile
+        client.refresh_token.side_effect = refresh_token
+        return client
+
+
+@pytest.fixture
+def expired_trakt(monkeypatch) -> _ExpiredTokenTrakt:
+    fake = _ExpiredTokenTrakt()
+    monkeypatch.setattr("backend.services.clients.TraktClient", fake.client)
+    return fake
 
 
 def _db(*select_rows: User | None) -> AsyncMock:
@@ -148,6 +189,46 @@ async def test_refused_legacy_row_is_untouched_and_loses_its_slug(trakt, is_admi
     assert release.startswith("UPDATE users SET trakt_user_id=")
     assert "users.id != " not in release
     assert release_params == [None, "alice"]
+
+
+@pytest.mark.asyncio
+async def test_adopts_legacy_row_after_refreshing_its_expired_token(expired_trakt):
+    legacy = _legacy_row()
+    legacy.trakt_refresh_token = "stored-refresh"
+    db = _db(None, legacy)
+
+    user = await sign_in_user(db, TRAKT_COLUMNS, ALICE, TOKENS, SETTINGS)
+
+    assert user is legacy
+    assert legacy.trakt_uuid == "uuid-alice"
+    assert expired_trakt.refreshed == ["stored-refresh"]
+    db.add.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("owner", "refresh_result"),
+    [
+        ("uuid-mallory", {"access_token": "refreshed-access"}),
+        ("uuid-alice", _unauthorized()),
+        ("uuid-alice", {}),
+    ],
+    ids=["refreshed-token-is-someone-elses", "refresh-rejected", "refresh-returns-nothing"],
+)
+async def test_refuses_legacy_row_when_refresh_proves_nothing(
+    expired_trakt, owner, refresh_result
+):
+    expired_trakt.owner = owner
+    expired_trakt.refresh_result = refresh_result
+    legacy = _legacy_row()
+    legacy.trakt_refresh_token = "stored-refresh"
+    db = _db(None, legacy)
+
+    user = await sign_in_user(db, TRAKT_COLUMNS, ALICE, TOKENS, SETTINGS)
+
+    assert user is not legacy
+    db.add.assert_called_once_with(user)
+    assert legacy.trakt_uuid is None
 
 
 @pytest.mark.asyncio
