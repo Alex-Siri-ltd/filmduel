@@ -111,9 +111,14 @@ Two duels submitted at once for the same user SHALL both be applied fully, with 
 
 ### Requirement: A broken duel flow is noticed
 
-After every deploy, a smoke test SHALL fetch a pair and submit a duel as a test user, and a spike in rejected duel submissions SHALL raise an alert. Rejected duels SHALL be logged as warnings and frontend errors SHALL reach error tracking.
+After every deploy, a smoke test SHALL fetch a pair and submit a duel as a test user, and a spike in rejected duel submissions SHALL raise an alert. Rejected duels SHALL be logged as warnings and frontend errors SHALL reach error tracking. Where an environment's smoke-test credentials are not configured, the smoke test SHALL be skipped with a warning and SHALL NOT block the deploy.
 
 #### Scenario: Duels start failing
 - GIVEN a deploy that makes every duel submission fail
 - WHEN the post-deploy smoke test runs
 - THEN it fails and the failure is reported
+
+#### Scenario: Smoke credentials missing
+- GIVEN an environment with no smoke user configured
+- WHEN the post-deploy smoke test step runs
+- THEN it is skipped with a warning and the deploy continues

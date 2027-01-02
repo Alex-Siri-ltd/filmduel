@@ -50,6 +50,15 @@ A signed-in user SHALL be able to withdraw consent from the settings panel. With
 - WHEN they delete their account from the consent screen
 - THEN their account is deleted
 
+### Requirement: Destructive account actions need confirmation
+
+Choosing to delete the account or withdraw consent SHALL first show what will happen, and SHALL act only after a second, explicit confirmation. The user SHALL be able to cancel instead.
+
+#### Scenario: Deletion cancelled
+- GIVEN a user who chose to delete their account and sees the warning
+- WHEN they cancel
+- THEN nothing is deleted
+
 ### Requirement: The policy names a private contact for data requests
 
 The privacy policy SHALL name a private email address for access, export, deletion and consent-withdrawal requests, so that no data request has to be made in public.
@@ -123,6 +132,15 @@ A daily purge SHALL reduce duels older than their retention window (default 180 
 - WHEN the daily purge runs
 - THEN that swipe result no longer exists
 
+### Requirement: Retention settings cannot exceed what users are told
+
+The service SHALL refuse to start when a configurable retention window is longer than the period the privacy policy discloses for it. A shorter window SHALL be accepted unless it is below that window's own minimum.
+
+#### Scenario: Window too long
+- GIVEN duel retention configured as 365 days while the policy discloses 180
+- WHEN the service starts
+- THEN it refuses to start
+
 ### Requirement: Idle sign-ins do not keep provider tokens
 
 The same daily purge SHALL delete accounts that never consented, recorded nothing and have not signed in for 7 days, and SHALL clear the provider tokens of any account with no sign-in for 90 days while keeping the account and its data. Both SHALL request upstream revocation of the tokens they remove (best effort). Each window SHALL be configurable, and the token window SHALL exceed the maximum session lifetime.
@@ -150,3 +168,17 @@ Log lines that pair a user with preference data (film ids, duel or swipe outcome
 - GIVEN production logging at INFO
 - WHEN a user submits a duel
 - THEN no log line at INFO or above names both the user and the films
+
+### Requirement: Identifiers stay out of logs and error reports
+
+Before a log line is written or an error report sent, UUIDs, including user ids, SHALL be removed from its text, and query strings and provider account names SHALL be removed from the URLs it carries. On Railway, access logs SHALL record the client address its edge vouches for, or "unknown", never one the client supplied.
+
+#### Scenario: Failed provider request
+- GIVEN a request to a user's Trakt watch history that fails
+- WHEN the error is logged and reported
+- THEN neither the log line nor the report contains the user's id, their Trakt account name or the URL's query string
+
+#### Scenario: Forged client address
+- GIVEN a request on Railway with a forged X-Forwarded-For header
+- WHEN its access log line is written
+- THEN the line shows the address Railway's edge saw, not the forged one

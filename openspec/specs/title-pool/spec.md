@@ -21,6 +21,29 @@ After a user first consents, the system SHALL import in the background, for both
 - WHEN the user reads their profile
 - THEN the import is reported as "failed" and the user can retry it
 
+### Requirement: The app waits for the library import
+
+While a user's library import is running, the app SHALL show a full-screen importing view in place of its signed-in pages and SHALL open by itself when the import completes. If the import failed, that view SHALL offer to retry the import or continue without it.
+
+#### Scenario: Import completes
+- GIVEN a user watching the importing view
+- WHEN the import completes
+- THEN the app opens without any action from them
+
+#### Scenario: Import fails
+- GIVEN a user watching the importing view
+- WHEN the import is reported as failed
+- THEN they can choose "Retry import" or "Continue anyway"
+
+### Requirement: Consenting again does not repeat a recent import
+
+When a user who withdrew consent accepts the policy again, consent SHALL be recorded, and a new library import SHALL start only if none started within the last hour.
+
+#### Scenario: Withdraw and accept
+- GIVEN a user whose import started 20 minutes ago and who then withdrew consent
+- WHEN they accept the policy again
+- THEN their consent is recorded and no new import starts
+
 ### Requirement: One failing import source does not block the others
 
 During a library import, a failure in one source SHALL NOT prevent the others from being imported, and SHALL mark the import as failed.
