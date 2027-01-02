@@ -27,6 +27,29 @@ A user SHALL sign in with their Trakt account through the OAuth2 Authorization C
 - THEN the original owner reaches their existing account
 - AND the other person does not
 
+### Requirement: Legacy Trakt accounts are adopted only on proof
+
+When a Trakt sign-in matches no account by immutable id but matches, by slug, an account with no immutable id recorded, it SHALL be attached to that account only if the account's own stored token resolves to the same immutable id. Otherwise the user SHALL get a separate account and the old one SHALL lose the slug. An admin account SHALL never be adopted this way.
+
+#### Scenario: Owner returns
+- GIVEN a legacy account whose stored token resolves to Trakt id T
+- WHEN Trakt id T signs in with the account's slug
+- THEN they reach that account and it is bound to T
+
+#### Scenario: Slug reused by someone else
+- GIVEN a legacy account whose stored token resolves to Trakt id T
+- WHEN a different Trakt id signs in with the same slug
+- THEN they get a separate account and cannot reach the legacy account
+
+### Requirement: Legacy Trakt accounts can be bound in bulk
+
+A repeatable operator script SHALL process the legacy accounts that still have a slug and no immutable Trakt id. Where no resolved id already belongs to another account, it SHALL record the id of each account whose stored token resolves to one, and SHALL remove the slug from each account that has no stored token or whose token no longer works, so that it can never be adopted by slug.
+
+#### Scenario: Legacy account without a token
+- GIVEN a legacy account with a slug and no stored Trakt token
+- WHEN the script completes
+- THEN the account loses its slug and a later sign-in with that slug does not reach it
+
 ### Requirement: Sign in with SIMKL as an optional provider
 
 While a SIMKL application is configured, a user SHALL be able to sign in with SIMKL instead of, or in addition to, Trakt, through the same flow and protections. A user who signed in only with SIMKL SHALL have no Trakt identity. When no SIMKL application is configured, SIMKL sign-in SHALL NOT be offered.
@@ -54,6 +77,20 @@ A session SHALL be carried in an httpOnly cookie holding a signed token. Each to
 - GIVEN a session whose original sign-in was 31 days ago
 - WHEN the user makes a request
 - THEN the request is rejected as unauthenticated and the cookie is cleared
+
+### Requirement: Smoke-test sessions have restricted privileges
+
+Where a smoke-test signing key is configured, sessions signed with it SHALL be accepted only for the one configured smoke user, SHALL be refused admin access even if that user is an admin, and SHALL never be renewed. The service SHALL refuse to start when only one of the key and the user is set, or when the key equals the session-signing key.
+
+#### Scenario: Another user's id
+- GIVEN a session signed with the smoke-test key and naming a user other than the smoke user
+- WHEN it is used
+- THEN the request is rejected as an invalid session
+
+#### Scenario: Admin route
+- GIVEN a smoke-test session for a smoke user who is an admin
+- WHEN it requests an admin tool
+- THEN the request is refused with "Admin access required"
 
 ### Requirement: Logout revokes every session
 

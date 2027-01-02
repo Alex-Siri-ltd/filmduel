@@ -33,6 +33,43 @@ On a known hosted platform, connections to the database SHALL use TLS and SHALL 
 - WHEN something between the service and the database refuses TLS or presents a certificate not issued under the pinned root
 - THEN the connection fails instead of proceeding
 
+### Requirement: Encryption keys can be rotated
+
+While previous encryption keys are configured, stored provider tokens and screenshots encrypted under them SHALL stay readable, and everything newly encrypted SHALL use the current key. A provider token read with a previous key SHALL be rewritten under the current one. A repeatable script SHALL re-encrypt everything still under a previous key, and SHALL leave any value no configured key can read as stored and report it.
+
+#### Scenario: Key rotated
+- GIVEN a screenshot stored before the encryption key was replaced, and the old key configured as a previous key
+- WHEN an admin views the screenshot
+- THEN it is readable
+
+#### Scenario: Re-encryption run twice
+- GIVEN the re-encryption script has rewritten every stored value under the current key
+- WHEN it is run again
+- THEN no value is changed
+
+### Requirement: Request bodies are size-capped
+
+A state-changing request whose body exceeds 64 KB, or 6 MB for feedback, SHALL be refused as too large (413): up front when its declared length is over the cap, otherwise as soon as the bytes received cross it, without reading the rest.
+
+#### Scenario: Oversized declared body
+- GIVEN a request that declares a 100 KB body to an endpoint other than feedback
+- WHEN it arrives
+- THEN it is refused as too large without its body being read
+
+#### Scenario: Body without a declared length
+- GIVEN a streamed request body with no declared length
+- WHEN the bytes received pass the cap
+- THEN the request is refused as too large
+
+### Requirement: Personal responses are never cached
+
+API and sign-in responses SHALL be marked as not storable by browsers or intermediaries, except the generic error reply to an unhandled failure, which carries no personal data. The app's pages and static files SHALL stay cacheable.
+
+#### Scenario: Rankings response
+- GIVEN a signed-in user
+- WHEN they request their rankings from the API
+- THEN the response is marked no-store
+
 ### Requirement: Responses carry security headers
 
 Every response, API or page, SHALL carry nosniff, frame denial, a referrer policy, a permissions policy, same-origin cross-origin opener and resource policies, and a content security policy allowing scripts and styles only from the app, images only from the app, TMDB and data URLs, and connections only to the app and error tracking; HSTS SHALL be sent whenever cookies are secure. Fonts SHALL be self-hosted.
@@ -65,6 +102,15 @@ Rate limits SHALL be counted per signed-in user, so changing networks does not r
 - WHEN they send two create requests at the same instant
 - THEN exactly one tournament is created
 
+### Requirement: Rate limiting survives a storage outage
+
+If shared rate-limit storage is unreachable, requests SHALL still be served, with endpoint limits counted per process until the storage recovers and shared counting resumes. During the outage the daily AI curation budget and the cooldown after a failed suggestion attempt MAY go unenforced; the endpoint limits still bound those requests.
+
+#### Scenario: Storage goes down
+- GIVEN shared rate-limit storage that has become unreachable
+- WHEN a user sends requests to a limited endpoint
+- THEN they are served up to the limit, counted within the process
+
 ### Requirement: Anonymous rate limits cannot be reset by a forged address
 
 Anonymous requests SHALL be counted against the real client address, or against one shared bucket when no real address is available, so a forged forwarding header can neither reset a limit nor mint a fresh one.
@@ -96,6 +142,15 @@ The service SHALL refuse to start when the database URL is missing or a placehol
 - GIVEN the session secret is the example placeholder
 - WHEN the service starts
 - THEN it refuses to start and names the problem
+
+### Requirement: The AI gateway must use HTTPS
+
+The service SHALL refuse to start when the configured AI gateway address does not use HTTPS, because every AI request carries the gateway credential.
+
+#### Scenario: Plain-http gateway
+- GIVEN an AI gateway address starting with http://
+- WHEN the service starts
+- THEN it refuses to start
 
 ### Requirement: AI calls cannot starve the database pool
 
@@ -152,3 +207,12 @@ On start, the service SHALL answer its health check before running database migr
 - GIVEN several users dueling with rating sync on
 - WHEN their requests and background syncs run together
 - THEN no request fails for want of a database connection
+
+### Requirement: Production deploys are gated on staging
+
+A commit pushed to main SHALL be deployed to staging only after its CI succeeds, and to production only after staging answers its health check and passes its smoke tests. Production SHALL receive the same commit and be smoke-tested in turn. A manually started run from main SHALL pass through staging the same way, without waiting for CI.
+
+#### Scenario: Staging smoke test fails
+- GIVEN a commit on main that passed CI and was deployed to staging
+- WHEN a staging smoke test fails
+- THEN the commit is not deployed to production

@@ -34,6 +34,39 @@ Whether suggestions are fresh SHALL be judged by the newest batch generated for 
 - WHEN they open suggestions
 - THEN no new suggestions are generated and they are told they are all caught up
 
+### Requirement: Failed suggestion attempts have a cooldown
+
+When the AI request fails, or its reply holds no usable pick, automatic generation SHALL pause for that user and media type for one hour; later failures within the hour SHALL NOT extend it. Meanwhile a fresh batch SHALL still be shown, and a user without one SHALL be told there are none unless another generation is running for them. An AI request refused as busy SHALL NOT start the cooldown, and manual regeneration SHALL stay available during it.
+
+#### Scenario: Reopening after a failure
+- GIVEN a user with no fresh movie suggestions, whose cooldown started with a failed attempt 10 minutes ago
+- WHEN they open movie suggestions again
+- THEN the AI is not called and they are told there are none
+
+#### Scenario: Regeneration fails while a batch is fresh
+- GIVEN a user with fresh movie suggestions whose manual regeneration just failed
+- WHEN they open movie suggestions again
+- THEN they still see those suggestions
+
+### Requirement: One suggestion generation runs at a time
+
+At most one suggestion generation SHALL run per user at a time, across both media types. A suggestions request made meanwhile that would generate SHALL return the user's existing suggestions, or be refused with a request to try again when there are none; a manual regeneration SHALL be refused.
+
+#### Scenario: Two tabs
+- GIVEN a user with no suggestions whose first request is being generated
+- WHEN a second tab requests suggestions
+- THEN that request is refused and asked to try again in a moment
+- AND the AI is called once
+
+### Requirement: Only the app can trigger automatic generation
+
+A suggestions request that does not carry the app's X-Requested-With header SHALL return only the suggestions the user already has, however old, and SHALL never call the AI.
+
+#### Scenario: Link from another site
+- GIVEN a signed-in user with no suggestions
+- WHEN another site links them straight to the suggestions API
+- THEN no suggestions are generated
+
 ### Requirement: Suggestions explain why there are none
 
 A user with fewer than 20 ranked titles SHALL be told there are not enough; a user with no candidates SHALL be told there are none. With no AI service configured, the suggestions feature SHALL report that it is unavailable.

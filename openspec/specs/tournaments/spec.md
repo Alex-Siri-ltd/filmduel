@@ -49,6 +49,24 @@ A user SHALL see their own tournaments, newest first, each with its progress: "C
 - WHEN user B opens it
 - THEN it is reported as not found
 
+### Requirement: Finished tournaments are final
+
+A completed or abandoned tournament SHALL NOT be played, regenerated or abandoned; each such request SHALL be refused and leave it unchanged.
+
+#### Scenario: Abandoning a completed tournament
+- GIVEN a completed tournament
+- WHEN the user tries to abandon it
+- THEN the request is refused and the tournament stays completed with its champion
+
+### Requirement: Conflicting tournament actions are refused
+
+While a match result, regeneration or abandonment is being processed for a tournament, any other of these for the same tournament SHALL be refused at once (429) with a retry-after hint, rather than queued.
+
+#### Scenario: Playing during a regeneration
+- GIVEN a tournament being regenerated
+- WHEN the user submits a match result for it
+- THEN the request is refused with a retry-after hint and no result is recorded
+
 ### Requirement: AI can curate a themed tournament
 
 A user with AI features available SHALL be able to ask for an AI-curated tournament. The AI SHALL receive the top three times the bracket size of the filtered pool by rating and SHALL select exactly the bracket size from that list, with a name, tagline and theme description shown before play. Selected titles SHALL be seeded by rating; the AI SHALL never set matchups. An AI failure SHALL create nothing and report that curation failed.

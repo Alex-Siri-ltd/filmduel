@@ -34,6 +34,15 @@ Each card SHALL show the poster, title, year and genre. The user SHALL mark it s
 - WHEN the session ends
 - THEN the summary reads that they have seen 6 of these
 
+### Requirement: Swipe sessions chain while more are needed
+
+When a session ends and the next action is still swipe, the summary SHALL be shown for 1.5 seconds and then another session SHALL load by itself. When the next action is duel, the summary SHALL stay and offer to start dueling or swipe more.
+
+#### Scenario: Still too few seen titles
+- GIVEN a submitted session whose next action is swipe
+- WHEN the summary has been shown for 1.5 seconds
+- THEN the next session's cards load without any action from the user
+
 ### Requirement: Results are submitted together
 
 The results of a session SHALL be submitted in one request and SHALL return the seen and unseen counts and the next action. Only titles still unclassified in the user's library SHALL be updated; others SHALL be skipped without failing the submission, and a title listed twice SHALL count once. A user SHALL be able to classify at most 2000 titles in any 24 hours; a submission over that cap SHALL be refused whole.
