@@ -6,6 +6,7 @@ import base64
 import hashlib
 import os
 import uuid
+from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlparse
 
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests!!")
@@ -74,6 +75,15 @@ def _make_settings(**overrides) -> Settings:
 
 
 SETTINGS = _make_settings()
+
+
+def _make_oauth_settings() -> Settings:
+    """Settings with both providers configured."""
+    return _make_settings(
+        TRAKT_CLIENT_ID="trakt-id",
+        SIMKL_CLIENT_ID="simkl-id",
+        TOKEN_ENC_KEY="test-secret-key-for-unit-tests-32b",
+    )
 
 # Epoch sentinel — tokens_invalid_before value for a user with no revocations.
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -1755,6 +1765,120 @@ class TestPKCE:
         assert params.get("code_challenge_method") == ["S256"]
         assert "code_challenge" in params
         assert len(params["code_challenge"][0]) > 0
+
+    @pytest.mark.parametrize(
+        ("login_route", "state_cookie", "pkce_cookie", "client_id"),
+        [
+            (login, OAUTH_STATE_COOKIE, OAUTH_PKCE_COOKIE, "trakt-id"),
+            (simkl_login, OAUTH_SIMKL_STATE_COOKIE, OAUTH_SIMKL_PKCE_COOKIE, "simkl-id"),
+        ],
+        ids=["trakt", "simkl"],
+    )
+    @pytest.mark.asyncio
+    async def test_login_binds_state_and_pkce_to_the_browser(
+        self, monkeypatch, login_route, state_cookie, pkce_cookie, client_id
+    ):
+        monkeypatch.setattr(limiter, "enabled", False)
+
+        response = await login_route(
+            _make_starlette_request(), settings=_make_oauth_settings()
+        )
+
+        cookies = SimpleCookie()
+        for header in response.headers.getlist("set-cookie"):
+            cookies.load(header)
+        params = parse_qs(urlparse(response.headers["location"]).query)
+        digest = hashlib.sha256(cookies[pkce_cookie].value.encode()).digest()
+        challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+        assert params["state"] == [cookies[state_cookie].value]
+        assert params["code_challenge"] == [challenge]
+        assert params["client_id"] == [client_id]
+
+    @pytest.mark.parametrize(
+        ("callback_route", "state_cookie", "pkce_cookie", "client_class", "profile"),
+        [
+            (
+                callback,
+                OAUTH_STATE_COOKIE,
+                OAUTH_PKCE_COOKIE,
+                "TraktClient",
+                {"user": {"username": "alice", "ids": {"slug": "alice", "uuid": "uuid-alice"}}},
+            ),
+            (
+                simkl_callback,
+                OAUTH_SIMKL_STATE_COOKIE,
+                OAUTH_SIMKL_PKCE_COOKIE,
+                "SimklClient",
+                {"user": {"ids": {"simkl": 42}, "name": "bob"}},
+            ),
+        ],
+        ids=["trakt", "simkl"],
+    )
+    @pytest.mark.asyncio
+    async def test_callback_exchanges_code_with_the_browsers_verifier(
+        self, monkeypatch, callback_route, state_cookie, pkce_cookie, client_class, profile
+    ):
+        monkeypatch.setattr(limiter, "enabled", False)
+        client = AsyncMock()
+        client.exchange_code.return_value = {"access_token": "tok", "refresh_token": "ref"}
+        client.get_profile.return_value = profile
+        monkeypatch.setattr(f"backend.services.clients.{client_class}", lambda **kw: client)
+        request = _make_starlette_request(cookies={
+            state_cookie: "test-state",
+            pkce_cookie: "verifier-from-cookie",
+        })
+        existing_user = MagicMock()
+        existing_user.id = "00000000-0000-0000-0000-000000000001"
+        db = AsyncMock()
+        db_result = MagicMock()
+        db_result.scalar_one_or_none.return_value = existing_user
+        db.execute.return_value = db_result
+
+        await callback_route(
+            code="auth-code",
+            request=request,
+            background_tasks=BG(),
+            state="test-state",
+            settings=_make_oauth_settings(),
+            db=db,
+        )
+
+        client.exchange_code.assert_awaited_once()
+        assert client.exchange_code.await_args.args[0] == "auth-code"
+        assert client.exchange_code.await_args.kwargs["code_verifier"] == "verifier-from-cookie"
+
+    @pytest.mark.asyncio
+    async def test_simkl_only_sign_in_creates_account_and_starts_session(self, monkeypatch):
+        monkeypatch.setattr(limiter, "enabled", False)
+        monkeypatch.setattr("backend.services.token_crypto.encrypt_token", lambda v, **_: v)
+        client = AsyncMock()
+        client.exchange_code.return_value = {"access_token": "tok", "refresh_token": "ref"}
+        client.get_profile.return_value = {"user": {"ids": {"simkl": 42}, "name": "bob"}}
+        monkeypatch.setattr("backend.services.clients.SimklClient", lambda **kw: client)
+        request = _make_starlette_request(cookies={
+            OAUTH_SIMKL_STATE_COOKIE: "test-state",
+            OAUTH_SIMKL_PKCE_COOKIE: "verifier456",
+        })
+        db = self._lookup_db(None)
+        db.add.side_effect = lambda user: setattr(user, "id", uuid.uuid4())
+
+        before = datetime.now(timezone.utc)
+        response = await simkl_callback(
+            code="auth-code",
+            request=request,
+            background_tasks=BG(),
+            state="test-state",
+            settings=_make_oauth_settings(),
+            db=db,
+        )
+
+        created = db.add.call_args.args[0]
+        assert self._session_user_id(response) == str(created.id)
+        assert created.simkl_user_id == "42"
+        assert created.trakt_uuid is None
+        assert created.trakt_user_id is None
+        expected_expiry = before + timedelta(days=365)
+        assert abs(created.simkl_token_expires_at - expected_expiry) < timedelta(seconds=5)
 
     @pytest.mark.asyncio
     async def test_callback_rejects_missing_pkce_cookie(self, monkeypatch):
