@@ -604,7 +604,7 @@ class TestRegenerateCandidatePool:
         assert lock_idx < first_load, "tournament must be locked before it is loaded"
 
         lock_params = set(events[lock_idx].compile(dialect=postgresql.dialect()).params.values())
-        assert "tournament_status" in lock_params
+        assert f"tournament_status:{user.id}" in lock_params
         assert str(tournament_id) in lock_params
 
     def test_regenerate_429_when_lock_held(self):
@@ -1182,20 +1182,40 @@ class TestMatchResultSyncsRatings:
 # ---------------------------------------------------------------------------
 
 
-def _lock_index(events: list, scope: str, key) -> int:
-    """Index of the advisory-lock statement (blocking or try-variant) for (scope, key) in `events`."""
+def _advisory_lock_key(stmt) -> tuple[str, str] | None:
+    """Return the (scope, key) arguments if `stmt` acquires an advisory xact lock."""
     from sqlalchemy.dialects import postgresql
 
+    compiled = stmt.compile(dialect=postgresql.dialect())
+    if "advisory_xact_lock" not in str(compiled):
+        return None
+    values = list(compiled.params.values())
+    assert len(values) == 2
+    return (str(values[0]), str(values[1]))
+
+
+def _lock_index(events: list, scope: str, key) -> int:
+    """Index of the advisory-lock statement (blocking or try-variant) for (scope, key) in `events`."""
     for i, e in enumerate(events):
         if isinstance(e, str):
             continue
-        compiled = e.compile(dialect=postgresql.dialect())
-        if "advisory_xact_lock" not in str(compiled):
-            continue
-        params = set(compiled.params.values())
-        if scope in params and str(key) in params:
+        if _advisory_lock_key(e) == (scope, str(key)):
             return i
     raise AssertionError(f"no advisory lock taken for ({scope}, {key})")
+
+
+def _invoke_status_action(client: TestClient, action: str, tournament_id: uuid.UUID):
+    """Send one of the three tournament_status-locked requests."""
+    if action == "regenerate":
+        return client.post(f"/api/tournaments/{tournament_id}/regenerate")
+    if action == "match_result":
+        return client.post(
+            f"/api/tournaments/{tournament_id}/matches/{uuid.uuid4()}",
+            json={"winner_movie_id": str(uuid.uuid4())},
+        )
+    if action == "abandon":
+        return client.delete(f"/api/tournaments/{tournament_id}")
+    raise ValueError(f"unknown action: {action}")
 
 
 class TestTournamentStatusTransitions:
@@ -1252,7 +1272,7 @@ class TestTournamentStatusTransitions:
 
         assert resp.status_code == 200
         assert tournament.status == "abandoned"
-        lock_idx = _lock_index(events, "tournament_status", tournament.id)
+        lock_idx = _lock_index(events, f"tournament_status:{user.id}", tournament.id)
         assert lock_idx == 0, "tournament must be locked before its status is read"
 
     def test_match_result_locks_the_tournament_before_loading_it(self):
@@ -1298,7 +1318,7 @@ class TestTournamentStatusTransitions:
                 )
 
         assert resp.status_code == 200
-        lock_idx = _lock_index(events, "tournament_status", tournament_id)
+        lock_idx = _lock_index(events, f"tournament_status:{user.id}", tournament_id)
         assert lock_idx < events.index("load_tournament")
 
     def test_match_result_on_an_abandoned_tournament_is_rejected(self):
@@ -1378,10 +1398,126 @@ class TestTournamentStatusTransitions:
 
         assert resp.status_code == 429
 
+    def _capture_lock_key(self, user, action: str, tournament_id: uuid.UUID):
+        """Invoke `action` as `user` with a simulated held lock and return (resp, lock_keys)."""
+        locks: list[tuple[str, str]] = []
+        mock_db = AsyncMock()
+
+        async def record_execute(stmt, *args, **kwargs):
+            lock_key = _advisory_lock_key(stmt)
+            assert lock_key is not None, f"expected lock statement first, got {stmt}"
+            locks.append(lock_key)
+            result = MagicMock()
+            result.scalar_one.return_value = False
+            return result
+
+        mock_db.execute = AsyncMock(side_effect=record_execute)
+        app.dependency_overrides[get_current_user] = lambda: user
+        app.dependency_overrides[get_db] = lambda: mock_db
+
+        with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
+            resp = _invoke_status_action(client, action, tournament_id)
+        return resp, locks
+
+    def test_owner_operations_share_the_same_lock(self):
+        """Regenerate, match-result and abandon for the owner must contend on one lock."""
+        owner = _make_user()
+        tournament_id = uuid.uuid4()
+
+        taken: dict[str, tuple[str, str]] = {}
+        for action in ("regenerate", "match_result", "abandon"):
+            resp, locks = self._capture_lock_key(owner, action, tournament_id)
+            assert resp.status_code == 429
+            assert resp.headers.get("Retry-After") == "5"
+            assert len(locks) == 1
+            taken[action] = locks[0]
+
+        assert len(set(taken.values())) == 1, f"owner operations used different locks: {taken}"
+        assert taken["regenerate"] == (f"tournament_status:{owner.id}", str(tournament_id))
+
+    @pytest.mark.parametrize("action", ["regenerate", "match_result", "abandon"])
+    def test_non_owner_cannot_contend_for_owners_lock(self, action):
+        """A non-owner calling regenerate, match-result or abandon must not touch
+        the owner's lock and must receive 404 even while the owner holds it (SEC-017)."""
+        from sqlalchemy.dialects import postgresql
+
+        owner = _make_user()
+        non_owner = _make_user()
+        tournament = _make_tournament(owner.id, is_ai_curated=True)
+
+        _, owner_locks = self._capture_lock_key(owner, action, tournament.id)
+        held_locks = set(owner_locks)
+
+        non_owner_locks: list[tuple[str, str]] = []
+        mock_db = AsyncMock()
+
+        async def simulate_db(stmt, *args, **kwargs):
+            lock_key = _advisory_lock_key(stmt)
+            result = MagicMock()
+            if lock_key is not None:
+                non_owner_locks.append(lock_key)
+                result.scalar_one.return_value = lock_key not in held_locks
+                return result
+
+            compiled = stmt.compile(dialect=postgresql.dialect())
+            # Queries filtered by non_owner.id return nothing;
+            # unfiltered primary-key loads (abandon) return the owner's row.
+            if non_owner.id in compiled.params.values():
+                result.unique.return_value.scalars.return_value.first.return_value = None
+                result.scalar_one_or_none.return_value = None
+            else:
+                result.scalar_one_or_none.return_value = tournament
+            return result
+
+        mock_db.execute = AsyncMock(side_effect=simulate_db)
+        app.dependency_overrides[get_current_user] = lambda: non_owner
+        app.dependency_overrides[get_db] = lambda: mock_db
+
+        with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
+            resp = _invoke_status_action(client, action, tournament.id)
+
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Tournament not found"
+        assert held_locks.isdisjoint(non_owner_locks)
+
+    def test_unconsented_non_owner_regenerate_returns_404_without_contending(self):
+        """An unconsented non-owner hitting regenerate while the owner holds the lock
+        still gets 404 rather than 429 or 403, revealing nothing about the tournament."""
+        owner = _make_user()
+        non_owner = _make_user(privacy_policy_accepted=False)
+        tournament_id = uuid.uuid4()
+
+        _, owner_locks = self._capture_lock_key(owner, "regenerate", tournament_id)
+        held_locks = set(owner_locks)
+
+        non_owner_locks: list[tuple[str, str]] = []
+        mock_db = AsyncMock()
+
+        async def simulate_db(stmt, *args, **kwargs):
+            lock_key = _advisory_lock_key(stmt)
+            result = MagicMock()
+            if lock_key is not None:
+                non_owner_locks.append(lock_key)
+                result.scalar_one.return_value = lock_key not in held_locks
+                return result
+            result.unique.return_value.scalars.return_value.first.return_value = None
+            return result
+
+        mock_db.execute = AsyncMock(side_effect=simulate_db)
+        app.dependency_overrides[get_current_user] = lambda: non_owner
+        app.dependency_overrides[get_db] = lambda: mock_db
+
+        with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
+            resp = client.post(f"/api/tournaments/{tournament_id}/regenerate")
+
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Tournament not found"
+        assert held_locks.isdisjoint(non_owner_locks)
+
 
 def test_tournament_status_lock_is_never_blocking():
     """Any handler on the tournament_status scope must use the nowait variant (SEC-02)."""
     src = Path(__file__).resolve().parents[2].joinpath(
         "backend/routers/tournaments.py"
     ).read_text()
-    assert 'acquire_quota_lock(db, "tournament_status"' not in src
+    assert "acquire_quota_lock(" not in src
