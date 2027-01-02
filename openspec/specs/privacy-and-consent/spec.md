@@ -169,14 +169,19 @@ Log lines that pair a user with preference data (film ids, duel or swipe outcome
 - WHEN a user submits a duel
 - THEN no log line at INFO or above names both the user and the films
 
-### Requirement: Identifiers stay out of logs and error reports
+### Requirement: Identifiers are redacted from service logs and error text
 
-Before a log line is written or an error report sent, UUIDs, including user ids, SHALL be removed from its text, and query strings and provider account names SHALL be removed from the URLs it carries. On Railway, access logs SHALL record the client address its edge vouches for, or "unknown", never one the client supplied.
+UUIDs, including user ids, SHALL be removed from every log line the running web service writes and from the message and exception text of error reports, along with the query strings and provider account names of URLs in that text. In an error report's URL fields, query strings SHALL be removed from the request URL and from outgoing-call URLs, and provider account names from outgoing-call URLs.
 
 #### Scenario: Failed provider request
 - GIVEN a request to a user's Trakt watch history that fails
 - WHEN the error is logged and reported
-- THEN neither the log line nor the report contains the user's id, their Trakt account name or the URL's query string
+- THEN neither the log line nor the report's message and exception text contains the user's id
+- AND the Trakt URL appears in both without the account name or query string
+
+### Requirement: Access logs record a trusted client address
+
+On Railway, access logs SHALL record the client address its edge vouches for, or "unknown", never one the client supplied.
 
 #### Scenario: Forged client address
 - GIVEN a request on Railway with a forged X-Forwarded-For header

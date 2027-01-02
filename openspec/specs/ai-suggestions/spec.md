@@ -36,12 +36,17 @@ Whether suggestions are fresh SHALL be judged by the newest batch generated for 
 
 ### Requirement: Failed suggestion attempts have a cooldown
 
-When the AI request fails, or its reply holds no usable pick, suggestions SHALL NOT be generated automatically again for that user and media type for one hour; meanwhile the user SHALL be told there are none. An AI request refused as busy SHALL NOT start the cooldown, and manual regeneration SHALL stay available during it.
+When the AI request fails, or its reply holds no usable pick, automatic generation SHALL pause for that user and media type for one hour; later failures within the hour SHALL NOT extend it. Meanwhile a fresh batch SHALL still be shown, and a user without one SHALL be told there are none unless another generation is running for them. An AI request refused as busy SHALL NOT start the cooldown, and manual regeneration SHALL stay available during it.
 
 #### Scenario: Reopening after a failure
-- GIVEN a user whose movie suggestions failed to generate 10 minutes ago
+- GIVEN a user with no fresh movie suggestions, whose cooldown started with a failed attempt 10 minutes ago
 - WHEN they open movie suggestions again
 - THEN the AI is not called and they are told there are none
+
+#### Scenario: Regeneration fails while a batch is fresh
+- GIVEN a user with fresh movie suggestions whose manual regeneration just failed
+- WHEN they open movie suggestions again
+- THEN they still see those suggestions
 
 ### Requirement: One suggestion generation runs at a time
 

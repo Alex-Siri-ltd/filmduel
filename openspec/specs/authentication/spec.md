@@ -43,11 +43,11 @@ When a Trakt sign-in matches no account by immutable id but matches, by slug, an
 
 ### Requirement: Legacy Trakt accounts can be bound in bulk
 
-A repeatable operator script SHALL record the immutable Trakt id of every legacy account whose stored token still resolves to one, and SHALL remove the slug from every other, so that it can never be adopted by slug.
+A repeatable operator script SHALL process the legacy accounts that still have a slug and no immutable Trakt id. Where no resolved id already belongs to another account, it SHALL record the id of each account whose stored token resolves to one, and SHALL remove the slug from each account that has no stored token or whose token no longer works, so that it can never be adopted by slug.
 
 #### Scenario: Legacy account without a token
 - GIVEN a legacy account with a slug and no stored Trakt token
-- WHEN the script runs
+- WHEN the script completes
 - THEN the account loses its slug and a later sign-in with that slug does not reach it
 
 ### Requirement: Sign in with SIMKL as an optional provider
