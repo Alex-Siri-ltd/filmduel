@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import uuid
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 os.environ.setdefault("TOKEN_ENC_KEY", "test-secret-key-for-unit-tests-32b")
@@ -838,11 +839,27 @@ class TestDataCollectionConsentGuard:
     def test_swipe_cards_allowed_with_consent(self):
         user = _make_user(privacy_policy_accepted=True)
         self._install(user)
+        card = SimpleNamespace(
+            id=uuid.uuid4(),
+            trakt_id=1,
+            title="Heat",
+            year=1995,
+            genres=["Crime"],
+            poster_url=None,
+            community_rating=None,
+        )
 
-        with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
-            resp = client.get("/api/swipe/cards")
+        with patch(
+            "backend.routers.swipe.select_swipe_cards",
+            new_callable=AsyncMock,
+            return_value=[card],
+        ) as mock_select:
+            with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
+                resp = client.get("/api/swipe/cards")
 
-        assert resp.status_code != 403
+        assert resp.status_code == 200
+        assert resp.json()[0]["title"] == "Heat"
+        mock_select.assert_awaited_once()
 
     def test_submit_swipe_results_allowed_with_consent(self):
         user = _make_user(privacy_policy_accepted=True)

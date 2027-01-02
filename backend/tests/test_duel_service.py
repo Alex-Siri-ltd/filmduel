@@ -815,7 +815,9 @@ async def test_process_duel_a_wins_updates_timestamps():
 
     um_a = _make_user_movie(uid, mid_a, elo=1000, battles=5)
     um_b = _make_user_movie(uid, mid_b, elo=1000, battles=5)
-    original_updated_at_a = um_a.updated_at
+    long_ago = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    um_a.updated_at = long_ago
+    um_b.updated_at = long_ago
 
     db = AsyncMock()
     db.execute = _make_fake_execute(um_a, um_b)
@@ -826,7 +828,8 @@ async def test_process_duel_a_wins_updates_timestamps():
 
     assert um_a.last_dueled_at is not None
     assert um_b.last_dueled_at is not None
-    assert um_a.updated_at >= original_updated_at_a
+    assert um_a.updated_at > long_ago
+    assert um_b.updated_at > long_ago
 
 
 # ---------------------------------------------------------------------------

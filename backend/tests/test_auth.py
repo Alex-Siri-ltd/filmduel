@@ -6,6 +6,7 @@ import base64
 import hashlib
 import os
 import uuid
+from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlparse
 
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests!!")
@@ -74,6 +75,15 @@ def _make_settings(**overrides) -> Settings:
 
 
 SETTINGS = _make_settings()
+
+
+def _make_oauth_settings() -> Settings:
+    """Settings with both providers configured."""
+    return _make_settings(
+        TRAKT_CLIENT_ID="trakt-id",
+        SIMKL_CLIENT_ID="simkl-id",
+        TOKEN_ENC_KEY="test-secret-key-for-unit-tests-32b",
+    )
 
 # Epoch sentinel — tokens_invalid_before value for a user with no revocations.
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -174,6 +184,20 @@ class TestCreateJWT:
         now = datetime.now(timezone.utc)
         expected_min = now + timedelta(hours=JWT_EXPIRY_HOURS) - timedelta(minutes=5)
         assert exp > expected_min
+
+    def test_token_lifetime_is_72_hours(self):
+        token = create_jwt("user-1", SETTINGS)
+
+        payload = pyjwt.decode(
+            token,
+            SETTINGS.SECRET_KEY,
+            algorithms=[JWT_ALGORITHM],
+            issuer="filmduel",
+            audience="filmduel",
+        )
+
+        # exp is whole seconds while iat keeps its fraction.
+        assert 72 * 3600 - 2 <= payload["exp"] - payload["iat"] <= 72 * 3600
 
     def test_different_users_different_tokens(self):
         t1 = create_jwt("user-1", SETTINGS)
@@ -400,6 +424,8 @@ class TestGetCurrentUserId:
             pytest.param(_make_jwt_payload(sub="not-a-uuid"), id="non-uuid-sub"),
             pytest.param(_make_jwt_payload(iat="1700000000"), id="string-iat"),
             pytest.param(_make_jwt_payload(orig_iat=1e20), id="out-of-range-orig-iat"),
+            pytest.param(_make_jwt_payload(iss="other-app"), id="wrong-issuer"),
+            pytest.param(_make_jwt_payload(aud="other-app"), id="wrong-audience"),
         ],
     )
     @pytest.mark.asyncio
@@ -538,6 +564,67 @@ class TestGetCurrentUserId:
             issuer="filmduel",
         )
         assert abs(new_payload["orig_iat"] - orig.timestamp()) < 2
+
+    @pytest.mark.parametrize(
+        ("age_hours", "reissued"),
+        [(11, False), (13, True)],
+        ids=["11h-kept", "13h-reissued"],
+    )
+    @pytest.mark.asyncio
+    async def test_session_is_reissued_only_after_12_hours(
+        self, monkeypatch, age_hours, reissued
+    ):
+        monkeypatch.setattr("backend.routers.auth.get_settings", lambda: SETTINGS)
+        now = datetime.now(timezone.utc)
+        orig_iat = (now - timedelta(days=5)).timestamp()
+        payload = _make_jwt_payload(
+            iat=now - timedelta(hours=age_hours), orig_iat=orig_iat
+        )
+        token = pyjwt.encode(payload, SETTINGS.SECRET_KEY, algorithm=JWT_ALGORITHM)
+        response = _make_response()
+
+        await get_current_user_id(
+            _make_request({COOKIE_NAME: token}), response, _make_db()
+        )
+
+        assert response.set_cookie.call_count == int(reissued)
+        if reissued:
+            new_payload = pyjwt.decode(
+                response.set_cookie.call_args.args[1],
+                SETTINGS.SECRET_KEY,
+                algorithms=[JWT_ALGORITHM],
+                issuer="filmduel",
+                audience="filmduel",
+            )
+            assert abs(new_payload["orig_iat"] - orig_iat) < 2
+
+    @staticmethod
+    def _session_started(days_ago: int) -> str:
+        """An hour-old token belonging to a session that began `days_ago`."""
+        orig = datetime.now(timezone.utc) - timedelta(days=days_ago)
+        payload = _make_jwt_payload(orig_iat=orig.timestamp())
+        return pyjwt.encode(payload, SETTINGS.SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+    @pytest.mark.asyncio
+    async def test_29_day_old_session_is_accepted(self, monkeypatch):
+        monkeypatch.setattr("backend.routers.auth.get_settings", lambda: SETTINGS)
+        request = _make_request({COOKIE_NAME: self._session_started(days_ago=29)})
+
+        result = await get_current_user_id(request, _make_response(), _make_db())
+
+        assert result == "550e8400-e29b-41d4-a716-446655440000"
+
+    @pytest.mark.asyncio
+    async def test_31_day_old_session_is_rejected_and_cookie_cleared(self, monkeypatch):
+        monkeypatch.setattr("backend.routers.auth.get_settings", lambda: SETTINGS)
+        request = _make_request({COOKIE_NAME: self._session_started(days_ago=31)})
+
+        with pytest.raises(HTTPException) as exc_info:
+            await get_current_user_id(request, _make_response(), _make_db())
+
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.detail == "Session expired"
+        _assert_session_cookie_cleared(exc_info.value.headers["set-cookie"])
 
     @pytest.mark.asyncio
     async def test_legacy_token_without_orig_iat_accepted(self, monkeypatch):
@@ -1535,6 +1622,28 @@ class TestStateCookieSecureFlag:
 # ---------------------------------------------------------------------------
 
 
+class _RevocationDb:
+    """Applies a logout's UPDATE only once it is committed."""
+
+    def __init__(self, *user_ids):
+        self.committed = {uid: _EPOCH for uid in user_ids}
+        self.pending = {}
+
+    @staticmethod
+    def _user_id(params):
+        return next(v for v in params.values() if isinstance(v, uuid.UUID))
+
+    async def scalar(self, stmt):
+        return self.committed[self._user_id(stmt.compile().params)]
+
+    async def execute(self, stmt):
+        params = stmt.compile().params
+        self.pending[self._user_id(params)] = params["tokens_invalid_before"]
+
+    async def commit(self):
+        self.committed.update(self.pending)
+
+
 class TestLogout:
     async def _logout(self, monkeypatch, settings: Settings):
         monkeypatch.setattr(limiter, "enabled", False)
@@ -1558,6 +1667,43 @@ class TestLogout:
     async def test_logout_clears_bare_cookie_without_secure(self, monkeypatch):
         set_cookie = await self._logout(monkeypatch, _make_settings())
         _assert_session_cookie_cleared(set_cookie, secure=False)
+
+    @pytest.mark.asyncio
+    async def test_logout_revokes_every_device_of_that_user_only(self, monkeypatch):
+        monkeypatch.setattr(limiter, "enabled", False)
+        monkeypatch.setattr("backend.routers.auth.get_settings", lambda: SETTINGS)
+        user_id, other_id = uuid.uuid4(), uuid.uuid4()
+        db = _RevocationDb(user_id, other_id)
+        phone, laptop, other = (
+            pyjwt.encode(
+                _make_jwt_payload(sub=str(sub), jti=jti),
+                SETTINGS.SECRET_KEY,
+                algorithm=JWT_ALGORITHM,
+            )
+            for sub, jti in ((user_id, "phone"), (user_id, "laptop"), (other_id, "other"))
+        )
+
+        async def authenticate(token):
+            return await get_current_user_id(
+                _make_request({COOKIE_NAME: token}), _make_response(), db
+            )
+
+        for token in (phone, laptop, other):
+            await authenticate(token)
+
+        await logout(
+            request=_make_starlette_request(),
+            db=db,
+            user_id=str(user_id),
+            settings=SETTINGS,
+        )
+
+        for token in (phone, laptop):
+            with pytest.raises(HTTPException) as exc_info:
+                await authenticate(token)
+            assert exc_info.value.status_code == 401
+            assert exc_info.value.detail == "Session revoked"
+        assert await authenticate(other) == str(other_id)
 
 
 # ---------------------------------------------------------------------------
@@ -1619,6 +1765,120 @@ class TestPKCE:
         assert params.get("code_challenge_method") == ["S256"]
         assert "code_challenge" in params
         assert len(params["code_challenge"][0]) > 0
+
+    @pytest.mark.parametrize(
+        ("login_route", "state_cookie", "pkce_cookie", "client_id"),
+        [
+            (login, OAUTH_STATE_COOKIE, OAUTH_PKCE_COOKIE, "trakt-id"),
+            (simkl_login, OAUTH_SIMKL_STATE_COOKIE, OAUTH_SIMKL_PKCE_COOKIE, "simkl-id"),
+        ],
+        ids=["trakt", "simkl"],
+    )
+    @pytest.mark.asyncio
+    async def test_login_binds_state_and_pkce_to_the_browser(
+        self, monkeypatch, login_route, state_cookie, pkce_cookie, client_id
+    ):
+        monkeypatch.setattr(limiter, "enabled", False)
+
+        response = await login_route(
+            _make_starlette_request(), settings=_make_oauth_settings()
+        )
+
+        cookies = SimpleCookie()
+        for header in response.headers.getlist("set-cookie"):
+            cookies.load(header)
+        params = parse_qs(urlparse(response.headers["location"]).query)
+        digest = hashlib.sha256(cookies[pkce_cookie].value.encode()).digest()
+        challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+        assert params["state"] == [cookies[state_cookie].value]
+        assert params["code_challenge"] == [challenge]
+        assert params["client_id"] == [client_id]
+
+    @pytest.mark.parametrize(
+        ("callback_route", "state_cookie", "pkce_cookie", "client_class", "profile"),
+        [
+            (
+                callback,
+                OAUTH_STATE_COOKIE,
+                OAUTH_PKCE_COOKIE,
+                "TraktClient",
+                {"user": {"username": "alice", "ids": {"slug": "alice", "uuid": "uuid-alice"}}},
+            ),
+            (
+                simkl_callback,
+                OAUTH_SIMKL_STATE_COOKIE,
+                OAUTH_SIMKL_PKCE_COOKIE,
+                "SimklClient",
+                {"user": {"ids": {"simkl": 42}, "name": "bob"}},
+            ),
+        ],
+        ids=["trakt", "simkl"],
+    )
+    @pytest.mark.asyncio
+    async def test_callback_exchanges_code_with_the_browsers_verifier(
+        self, monkeypatch, callback_route, state_cookie, pkce_cookie, client_class, profile
+    ):
+        monkeypatch.setattr(limiter, "enabled", False)
+        client = AsyncMock()
+        client.exchange_code.return_value = {"access_token": "tok", "refresh_token": "ref"}
+        client.get_profile.return_value = profile
+        monkeypatch.setattr(f"backend.services.clients.{client_class}", lambda **kw: client)
+        request = _make_starlette_request(cookies={
+            state_cookie: "test-state",
+            pkce_cookie: "verifier-from-cookie",
+        })
+        existing_user = MagicMock()
+        existing_user.id = "00000000-0000-0000-0000-000000000001"
+        db = AsyncMock()
+        db_result = MagicMock()
+        db_result.scalar_one_or_none.return_value = existing_user
+        db.execute.return_value = db_result
+
+        await callback_route(
+            code="auth-code",
+            request=request,
+            background_tasks=BG(),
+            state="test-state",
+            settings=_make_oauth_settings(),
+            db=db,
+        )
+
+        client.exchange_code.assert_awaited_once()
+        assert client.exchange_code.await_args.args[0] == "auth-code"
+        assert client.exchange_code.await_args.kwargs["code_verifier"] == "verifier-from-cookie"
+
+    @pytest.mark.asyncio
+    async def test_simkl_only_sign_in_creates_account_and_starts_session(self, monkeypatch):
+        monkeypatch.setattr(limiter, "enabled", False)
+        monkeypatch.setattr("backend.services.token_crypto.encrypt_token", lambda v, **_: v)
+        client = AsyncMock()
+        client.exchange_code.return_value = {"access_token": "tok", "refresh_token": "ref"}
+        client.get_profile.return_value = {"user": {"ids": {"simkl": 42}, "name": "bob"}}
+        monkeypatch.setattr("backend.services.clients.SimklClient", lambda **kw: client)
+        request = _make_starlette_request(cookies={
+            OAUTH_SIMKL_STATE_COOKIE: "test-state",
+            OAUTH_SIMKL_PKCE_COOKIE: "verifier456",
+        })
+        db = self._lookup_db(None)
+        db.add.side_effect = lambda user: setattr(user, "id", uuid.uuid4())
+
+        before = datetime.now(timezone.utc)
+        response = await simkl_callback(
+            code="auth-code",
+            request=request,
+            background_tasks=BG(),
+            state="test-state",
+            settings=_make_oauth_settings(),
+            db=db,
+        )
+
+        created = db.add.call_args.args[0]
+        assert self._session_user_id(response) == str(created.id)
+        assert created.simkl_user_id == "42"
+        assert created.trakt_uuid is None
+        assert created.trakt_user_id is None
+        expected_expiry = before + timedelta(days=365)
+        assert abs(created.simkl_token_expires_at - expected_expiry) < timedelta(seconds=5)
 
     @pytest.mark.asyncio
     async def test_callback_rejects_missing_pkce_cookie(self, monkeypatch):
