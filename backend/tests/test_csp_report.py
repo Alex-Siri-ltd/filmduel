@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import app
+from backend.middleware.body_limit import DEFAULT_MAX_BODY_BYTES
 
 client = TestClient(app)
 
@@ -93,6 +94,16 @@ def test_malformed_body_is_accepted_silently(caplog, content):
     r = client.post(
         "/api/csp-report",
         content=content,
+        headers={"Content-Type": "application/csp-report"},
+    )
+    assert r.status_code == 204
+    assert "csp_violation" not in caplog.text
+
+
+def test_deeply_nested_body_is_accepted_silently(caplog):
+    r = client.post(
+        "/api/csp-report",
+        content=b"[" * DEFAULT_MAX_BODY_BYTES,
         headers={"Content-Type": "application/csp-report"},
     )
     assert r.status_code == 204
