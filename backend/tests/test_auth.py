@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import traceback
 import uuid
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlparse
@@ -14,6 +15,7 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests!!")
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import jwt as pyjwt
 import pytest
 from sqlalchemy import Select
@@ -59,7 +61,9 @@ from backend.routers.users import (
 )
 from backend.services.pool import sync_pool_background
 from backend.services.pool_import import run_pool_import
+from backend.services.simkl import SimklClient
 from backend.services.tmdb import backfill_posters_background
+from backend.services.trakt import TraktClient
 from starlette.background import BackgroundTasks as BG
 
 
@@ -2804,6 +2808,97 @@ class TestPKCE:
         assert "Trakt" in exc_info.value.detail
         assert "status=503" in caplog.text
         assert "Traceback" not in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("failing_path", "failure"),
+        [
+            ("/oauth/token", httpx.ReadTimeout("SENTINEL")),
+            ("/oauth/token", httpx.ConnectError("SENTINEL")),
+            ("/oauth/token", httpx.Response(200, text="<html>SENTINEL</html>")),
+            ("/oauth/token", httpx.Response(200, json={"refresh_token": "SENTINEL"})),
+            ("/oauth/token", httpx.Response(200, json=["SENTINEL"])),
+            ("/users/settings", httpx.ReadTimeout("SENTINEL")),
+            ("/users/settings", httpx.ConnectError("SENTINEL")),
+            ("/users/settings", httpx.Response(200, text="<html>SENTINEL</html>")),
+        ],
+        ids=[
+            "exchange-timeout",
+            "exchange-connection",
+            "exchange-not-json",
+            "exchange-no-access-token",
+            "exchange-not-an-object",
+            "profile-timeout",
+            "profile-connection",
+            "profile-not-json",
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("provider", "client_cls", "handler", "state_cookie", "pkce_cookie"),
+        [
+            ("Trakt", TraktClient, callback, OAUTH_STATE_COOKIE, OAUTH_PKCE_COOKIE),
+            (
+                "SIMKL",
+                SimklClient,
+                simkl_callback,
+                OAUTH_SIMKL_STATE_COOKIE,
+                OAUTH_SIMKL_PKCE_COOKIE,
+            ),
+        ],
+        ids=["trakt", "simkl"],
+    )
+    async def test_provider_failure_raises_502_without_signing_in_or_leaking(
+        self,
+        monkeypatch,
+        caplog,
+        provider,
+        client_cls,
+        handler,
+        state_cookie,
+        pkce_cookie,
+        failing_path,
+        failure,
+    ):
+        """An unreachable or garbled provider is a named 502: no user write, no payload leaked."""
+        monkeypatch.setattr(limiter, "enabled", False)
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            if request.url.path != failing_path:
+                return httpx.Response(200, json={"access_token": "SENTINEL"})
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+
+        monkeypatch.setattr(
+            client_cls,
+            "_client",
+            lambda self: httpx.AsyncClient(
+                base_url=self.BASE_URL,
+                headers=self._headers,
+                transport=httpx.MockTransport(respond),
+            ),
+        )
+        db = AsyncMock()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await handler(
+                code="auth-code",
+                request=_make_starlette_request(
+                    cookies={state_cookie: "test-state", pkce_cookie: "verifier"}
+                ),
+                background_tasks=BG(),
+                state="test-state",
+                settings=_make_settings(),
+                db=db,
+            )
+
+        assert exc_info.value.status_code == 502
+        assert provider in exc_info.value.detail
+        assert not exc_info.value.headers
+        assert db.mock_calls == []
+        reported = caplog.text + "".join(traceback.format_exception(exc_info.value))
+        assert provider in caplog.text
+        assert "SENTINEL" not in reported
 
     @pytest.mark.asyncio
     async def test_callback_uses_compare_digest_for_state(self, monkeypatch):
