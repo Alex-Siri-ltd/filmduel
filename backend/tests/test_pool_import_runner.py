@@ -9,6 +9,7 @@ fallbacks, and naive-datetime / missing-started_at edge cases).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -16,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.db_models import User
 from backend.services.pool_import import (
     effective_status,
     force_pool_sync,
@@ -29,39 +31,6 @@ from backend.services.pool_import import (
 
 
 class TestForcePoolSync:
-    @pytest.mark.asyncio
-    async def test_trakt_only_user_refreshes_trakt_token_only(self):
-        user = MagicMock()
-        user.trakt_access_token = "enc"
-        user.simkl_access_token = None
-        refreshed = MagicMock()
-        # force_pool_sync re-checks simkl_access_token on the *returned*
-        # user (which becomes `refreshed` after the trakt refresh), so this
-        # must be falsy too or the simkl branch would spuriously fire.
-        refreshed.simkl_access_token = None
-        db = MagicMock()
-
-        with (
-            patch(
-                "backend.services.pool_import.ensure_fresh_token",
-                new=AsyncMock(return_value=refreshed),
-            ) as mock_trakt_refresh,
-            patch(
-                "backend.services.pool_import.ensure_fresh_simkl_token",
-                new=AsyncMock(),
-            ) as mock_simkl_refresh,
-            patch(
-                "backend.services.pool_import.populate_movie_pool",
-                new=AsyncMock(return_value=True),
-            ) as mock_pool,
-        ):
-            result = await force_pool_sync(user, db)
-
-        mock_trakt_refresh.assert_awaited_once_with(user, db)
-        mock_simkl_refresh.assert_not_awaited()
-        mock_pool.assert_awaited_once_with(refreshed, db, force=True)
-        assert result == (refreshed, True)
-
     @pytest.mark.asyncio
     async def test_simkl_only_user_refreshes_simkl_token_only(self):
         user = MagicMock()
@@ -117,6 +86,105 @@ class TestForcePoolSync:
         mock_simkl_refresh.assert_not_awaited()
         mock_pool.assert_awaited_once_with(user, db, force=True)
         assert result == (user, True)
+
+
+# ---------------------------------------------------------------------------
+# force_pool_sync — Trakt token refresh under the user row lock
+# ---------------------------------------------------------------------------
+
+
+_TOKEN_COLUMNS = (
+    "trakt_access_token_enc",
+    "trakt_refresh_token_enc",
+    "trakt_token_expires_at",
+)
+
+
+class _UserRow:
+    """A stored users row: its committed token columns and its row lock."""
+
+    def __init__(self, user: User):
+        self.lock = asyncio.Lock()
+        self.store(user)
+
+    def store(self, user: User) -> None:
+        self.columns = {name: getattr(user, name) for name in _TOKEN_COLUMNS}
+
+    def load_into(self, user: User) -> None:
+        for name, value in self.columns.items():
+            setattr(user, name, value)
+
+
+class _RowSession:
+    """An AsyncSession stand-in whose FOR UPDATE really waits for the row lock."""
+
+    def __init__(self, row: _UserRow, user: User):
+        self.row = row
+        self.user = user
+        self.holds_lock = False
+
+    async def execute(self, stmt):
+        if stmt._for_update_arg is not None and not self.holds_lock:
+            await self.row.lock.acquire()
+            self.holds_lock = True
+        if stmt.get_execution_options().get("populate_existing"):
+            self.row.load_into(self.user)
+        return MagicMock(scalar_one=MagicMock(return_value=self.user))
+
+    async def flush(self):
+        pass
+
+    async def commit(self):
+        self.row.store(self.user)
+        if self.holds_lock:
+            self.holds_lock = False
+            self.row.lock.release()
+
+
+def _expiring_user(user_id: uuid.UUID) -> User:
+    user = User(id=user_id, trakt_user_id="alice")
+    user.trakt_access_token = "old-access"
+    user.trakt_refresh_token = "old-refresh"
+    user.trakt_token_expires_at = datetime.now(timezone.utc) + timedelta(minutes=30)
+    return user
+
+
+@pytest.mark.asyncio
+async def test_overlapping_syncs_refresh_an_expiring_token_once():
+    user_id = uuid.uuid4()
+    row = _UserRow(_expiring_user(user_id))
+    sessions = [_RowSession(row, _expiring_user(user_id)) for _ in range(2)]
+    fetched_with = []
+
+    async def refresh_token(*args, **kwargs):
+        await asyncio.sleep(0.01)  # let the other sync reach its own refresh
+        return {
+            "access_token": "new-access",
+            "refresh_token": "new-refresh",
+            "expires_in": 7776000,
+        }
+
+    async def fetch_trakt_pool(user, settings, media_type, failures):
+        (session,) = [s for s in sessions if s.user is user]
+        assert not session.holds_lock
+        fetched_with.append(user.trakt_access_token)
+        return {}, set(), {}
+
+    with (
+        patch("backend.services.token_refresh.TraktClient") as mock_client_cls,
+        patch("backend.services.pool._fetch_trakt_pool", new=fetch_trakt_pool),
+    ):
+        mock_refresh = mock_client_cls.return_value.refresh_token = AsyncMock(
+            side_effect=refresh_token
+        )
+        results = await asyncio.gather(
+            *(force_pool_sync(session.user, session) for session in sessions)
+        )
+
+    assert [complete for _, complete in results] == [True, True]
+    mock_refresh.assert_awaited_once()
+    assert mock_refresh.await_args.args == ("old-refresh",)
+    assert fetched_with == ["new-access"] * 4  # movies and shows, for each sync
 
 
 # ---------------------------------------------------------------------------

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
@@ -27,6 +29,22 @@ def trakt_token_needs_refresh(user: User) -> bool:
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
     return expires_at - datetime.now(timezone.utc) <= timedelta(hours=1)
+
+
+async def lock_user_for_token_refresh(user_id: uuid.UUID, db: AsyncSession) -> User:
+    """Lock the user row and re-read it, so concurrent token refreshes serialize.
+
+    A caller that waited sees the tokens the previous holder stored, so it must
+    decide whether to refresh from the returned user. The lock is held until *db*
+    commits or rolls back.
+    """
+    result = await db.execute(
+        select(User)
+        .where(User.id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one()
 
 
 async def ensure_fresh_token(user: User, db: AsyncSession) -> User:

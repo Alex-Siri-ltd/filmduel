@@ -16,6 +16,7 @@ from backend.services.rankings import get_elo_ratings
 from backend.services.simkl import SimklClient
 from backend.services.token_refresh import (
     ensure_fresh_token,
+    lock_user_for_token_refresh,
     trakt_token_needs_refresh,
 )
 from backend.services.trakt import TraktClient
@@ -100,8 +101,7 @@ async def sync_ratings_background(
     """Fire-and-forget rating sync to every provider the user enabled, after a duel with a winner."""
     try:
         async with async_session_factory() as session:
-            user_stmt = select(User).where(User.id == user_id)
-            result = await session.execute(user_stmt)
+            result = await session.execute(select(User).where(User.id == user_id))
             user = result.scalar_one_or_none()
             if not user:
                 return
@@ -115,12 +115,7 @@ async def sync_ratings_background(
                 # an unconditional FOR UPDATE made every post-duel sync queue on
                 # the row and hold a pooled connection while it waited.
                 try:
-                    result = await session.execute(
-                        user_stmt.with_for_update().execution_options(
-                            populate_existing=True
-                        )
-                    )
-                    user = result.scalar_one()
+                    user = await lock_user_for_token_refresh(user_id, session)
                     user = await ensure_fresh_token(user, session)
                 except Exception:
                     # A Trakt failure must not cost the user their SIMKL push.
