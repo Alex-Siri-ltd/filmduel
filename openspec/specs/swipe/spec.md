@@ -52,6 +52,15 @@ The results of a session SHALL be submitted in one request and SHALL return the 
 - WHEN the session is submitted
 - THEN that title is skipped and the other nine are recorded
 
+### Requirement: A failed submission can be retried
+
+When a submission fails, the user SHALL be shown an error and SHALL be able to resend the same answers without swiping the cards again.
+
+#### Scenario: Submission fails
+- GIVEN the user has answered every card in a session
+- WHEN the submission fails and the user retries it
+- THEN each card's answer is sent once and the summary replaces the error
+
 ### Requirement: Titles marked not seen never come back
 
 A title the user has marked not seen SHALL never again be offered to them in a swipe session or a duel.

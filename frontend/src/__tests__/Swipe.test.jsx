@@ -103,35 +103,73 @@ describe("Swipe", () => {
     await waitFor(() => expect(fetchSwipeCards).toHaveBeenCalledTimes(2));
   });
 
-  it("does not strand the user when submission fails", async () => {
+  it("shows a failed submission and retries it with the same answers", async () => {
     fetchSwipeCards.mockResolvedValue([cardA, cardB]);
-    submitSwipeResults.mockRejectedValue(new Error("boom"));
+    submitSwipeResults.mockRejectedValueOnce(new Error("boom"));
+    submitSwipeResults.mockResolvedValueOnce({
+      seen_count: 1,
+      unseen_count: 1,
+      next_action: "duel",
+    });
 
     renderSwipe();
 
-    await waitFor(() => expect(screen.getByText("1 / 2")).toBeInTheDocument());
-
-    fireEvent.click(screen.getByText("Seen it"));
-    await waitFor(() => expect(screen.getByText("2 / 2")).toBeInTheDocument());
-
+    fireEvent.click(await screen.findByText("Seen it"));
+    await screen.findByText("2 / 2");
     fireEvent.click(screen.getByText("Never seen it"));
 
-    await waitFor(() => {
-      expect(submitSwipeResults).toHaveBeenCalledTimes(1);
+    // The answered card is gone while saving and after the failure, so neither
+    // a button nor a drag can add a second answer for it.
+    expect(screen.queryByTestId("swipe-card")).not.toBeInTheDocument();
+    expect(await screen.findByText(/boom/)).toBeInTheDocument();
+    expect(screen.queryByTestId("swipe-card")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Try Again"));
+
+    expect(await screen.findByText("Swipe Complete")).toBeInTheDocument();
+    expect(screen.queryByText(/boom/)).not.toBeInTheDocument();
+    expect(fetchSwipeCards).toHaveBeenCalledTimes(1);
+    expect(submitSwipeResults).toHaveBeenCalledTimes(2);
+    expect(submitSwipeResults).toHaveBeenLastCalledWith(
+      [
+        { movie_id: 1, seen: true },
+        { movie_id: 2, seen: false },
+      ],
+      "movie"
+    );
+  });
+
+  it("retries the original answers after the media type changes mid-submission", async () => {
+    fetchSwipeCards.mockResolvedValueOnce([cardA]).mockResolvedValueOnce([cardB]);
+    let failSubmission;
+    submitSwipeResults.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        failSubmission = reject;
+      })
+    );
+    submitSwipeResults.mockResolvedValueOnce({
+      seen_count: 1,
+      unseen_count: 0,
+      next_action: "duel",
     });
 
-    // The swipe buttons are re-enabled after the failed submit (`.finally`).
-    await waitFor(() => {
-      expect(screen.getByText("Seen it").closest("button")).not.toBeDisabled();
-      expect(screen.getByText("Never seen it").closest("button")).not.toBeDisabled();
-    });
+    const { rerender } = renderSwipe();
+    fireEvent.click(await screen.findByText("Seen it"));
+    rerender(
+      <MemoryRouter>
+        <Swipe mediaType="show" />
+      </MemoryRouter>
+    );
+    await screen.findByText("Saving your answers...");
+    failSubmission(new Error("boom"));
 
-    // Known gap: Swipe.jsx's error screen only renders when `!cards.length`,
-    // but cards are still populated after the last swipe, so the "boom"
-    // error is never shown to the user. Pinning current behavior here —
-    // flagged separately as a silent-failure UX bug, not filed as a bd
-    // issue (bd's Dolt database isn't initialized in this worktree).
-    expect(screen.queryByText("boom")).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByText("Try Again"));
+
+    await screen.findByText("Swipe Complete");
+    expect(submitSwipeResults).toHaveBeenLastCalledWith(
+      [{ movie_id: 1, seen: true }],
+      "movie"
+    );
   });
 
   describe("initial load", () => {

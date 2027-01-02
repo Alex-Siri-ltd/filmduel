@@ -11,7 +11,7 @@ export default function Swipe({ mediaType = "movie" }) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(null); // { message, retry }
   const [submitting, setSubmitting] = useState(false);
   const [summary, setSummary] = useState(null);
   const [cardKey, setCardKey] = useState(0);
@@ -31,7 +31,7 @@ export default function Swipe({ mediaType = "movie" }) {
         setCards(data);
       }
     } catch (err) {
-      setError(err.message);
+      setError({ message: err.message, retry: loadCards });
       setCards([]);
     } finally {
       setLoading(false);
@@ -42,6 +42,24 @@ export default function Swipe({ mediaType = "movie" }) {
     loadCards();
   }, [loadCards]);
 
+  const submitResults = useCallback(async (answers, answersMediaType) => {
+    setSubmitting(true);
+    try {
+      const res = await submitSwipeResults(answers, answersMediaType);
+      setError(null);
+      setSummary(res);
+    } catch (err) {
+      // Retry with these arguments, not current state: switching media type
+      // mid-request resets `results`.
+      setError({
+        message: `Couldn't save your answers. ${err.message}`,
+        retry: () => submitResults(answers, answersMediaType),
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }, []);
+
   const handleSwipe = useCallback(
     (seen) => {
       const card = cards[currentIndex];
@@ -51,24 +69,13 @@ export default function Swipe({ mediaType = "movie" }) {
       setResults(newResults);
 
       if (currentIndex + 1 >= cards.length) {
-        // All cards done, submit
-        setSubmitting(true);
-        submitSwipeResults(newResults, mediaType)
-          .then((res) => {
-            setSummary(res);
-          })
-          .catch((err) => {
-            setError(err.message);
-          })
-          .finally(() => {
-            setSubmitting(false);
-          });
+        submitResults(newResults, mediaType);
       } else {
         setCurrentIndex((i) => i + 1);
         setCardKey((k) => k + 1);
       }
     },
-    [cards, currentIndex, results]
+    [cards, currentIndex, results, mediaType, submitResults]
   );
 
   const handleButtonSwipe = (seen) => {
@@ -86,24 +93,25 @@ export default function Swipe({ mediaType = "movie" }) {
     }
   }, [summary, loadCards]);
 
-  // Loading state
-  if (loading) {
+  // While submitting this replaces the card, so the last one can't be answered
+  // again by button or drag.
+  if (loading || submitting) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#0F0E0D]">
         <div className="text-[#6B6760] font-headline uppercase tracking-widest animate-pulse">
-          {`Loading ${label}s...`}
+          {loading ? `Loading ${label}s...` : "Saving your answers..."}
         </div>
       </div>
     );
   }
 
   // Error state
-  if (error && !cards.length) {
+  if (error) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-6 p-12 bg-[#0F0E0D]">
-        <p className="text-[#6B6760] text-lg text-center max-w-md font-body">{error}</p>
+        <p className="text-[#6B6760] text-lg text-center max-w-md font-body">{error.message}</p>
         <button
-          onClick={loadCards}
+          onClick={error.retry}
           className="border border-[#514534]/30 hover:border-primary-container/50 hover:bg-[#1d1b1a] text-[#d6c4ae] font-headline font-bold uppercase tracking-widest text-xs py-4 px-8 transition-all"
         >
           Try Again
@@ -201,15 +209,13 @@ export default function Swipe({ mediaType = "movie" }) {
         <div className="flex gap-4 w-full max-w-[380px]">
           <button
             onClick={() => handleButtonSwipe(false)}
-            disabled={submitting}
-            className="flex-1 border-2 border-[#514534]/40 hover:border-[#F5F0E8]/40 text-[#d6c4ae] font-headline font-bold uppercase tracking-widest text-xs py-4 transition-all disabled:opacity-40 hover:bg-[#1d1b1a]"
+            className="flex-1 border-2 border-[#514534]/40 hover:border-[#F5F0E8]/40 text-[#d6c4ae] font-headline font-bold uppercase tracking-widest text-xs py-4 transition-all hover:bg-[#1d1b1a]"
           >
             Never seen it
           </button>
           <button
             onClick={() => handleButtonSwipe(true)}
-            disabled={submitting}
-            className="flex-1 bg-primary-container text-[#0F0E0D] font-headline font-black uppercase tracking-widest text-xs py-4 hover:shadow-accent-sm active:scale-[0.98] transition-all disabled:opacity-40"
+            className="flex-1 bg-primary-container text-[#0F0E0D] font-headline font-black uppercase tracking-widest text-xs py-4 hover:shadow-accent-sm active:scale-[0.98] transition-all"
           >
             Seen it
           </button>
