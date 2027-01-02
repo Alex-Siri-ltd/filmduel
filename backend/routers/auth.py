@@ -43,7 +43,7 @@ from backend.services.account_linking import (
     sign_in_user,
 )
 from backend.services.clients import make_simkl_client, make_trakt_client
-from backend.services.pool import sync_pool_background
+from backend.services.pool import describe_failure, sync_pool_background
 from backend.services.tmdb import backfill_posters_background
 from backend.services.trakt import TraktClient
 from backend.services.token_refresh import (  # noqa: F401
@@ -427,39 +427,34 @@ async def _handle_oauth_callback(
     if not code_verifier:
         raise HTTPException(status_code=400, detail="Missing PKCE verifier")
 
+    # Provider errors below are raised ``from None``: their messages can quote
+    # headers or the body, and the chain would carry those to Sentry.
+
     # Exchange code for tokens
     client = provider.make_client(settings)
     try:
         tokens = await client.exchange_code(
             code, code_verifier=code_verifier, **provider.exchange_kwargs(settings)
         )
-    except httpx.HTTPStatusError as exc:
-        logger.error(
-            "%s token exchange failed (status=%s); possible PKCE rejection",
-            provider.name,
-            exc.response.status_code,
-        )
+        access_token = tokens["access_token"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        logger.error("%s token exchange failed (%s)", provider.name, describe_failure(exc))
         raise HTTPException(
             status_code=502,
             detail=f"Token exchange with {provider.name} failed",
-        ) from exc
+        ) from None
 
     # Fetch profile
-    access_token = tokens["access_token"]
     refresh_token = tokens.get("refresh_token", "")
     authed_client = provider.make_client(settings, access_token=access_token)
     try:
         profile = await authed_client.get_profile()
-    except httpx.HTTPStatusError as exc:
-        logger.error(
-            "%s profile fetch failed (status=%s)",
-            provider.name,
-            exc.response.status_code,
-        )
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.error("%s profile fetch failed (%s)", provider.name, describe_failure(exc))
         raise HTTPException(
             status_code=502,
             detail=f"Profile fetch from {provider.name} failed",
-        ) from exc
+        ) from None
 
     try:
         identity = provider.parse_profile(profile)
