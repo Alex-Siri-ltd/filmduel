@@ -11,6 +11,7 @@ export default function Tournaments({ mediaType = "movie" }) {
   const navigate = useNavigate();
   const [tournaments, setTournaments] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [showCreate, setShowCreate] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState(null);
@@ -30,11 +31,15 @@ export default function Tournaments({ mediaType = "movie" }) {
   }, []);
 
   async function loadTournaments() {
+    setLoading(true);
+    setLoadError(null);
     try {
       const data = await getTournaments();
       setTournaments(data);
     } catch (err) {
       console.error("Failed to load tournaments:", err);
+      setLoadError(err.message);
+      setTournaments([]);
     } finally {
       setLoading(false);
     }
@@ -307,7 +312,17 @@ export default function Tournaments({ mediaType = "movie" }) {
       )}
 
       {/* Tournament List */}
-      {tournaments.length === 0 && !showCreate ? (
+      {loadError ? (
+        <div role="alert" className="p-8 text-center bg-[#1d1b1a] space-y-4">
+          <p className="text-[#C04A20] font-body">{loadError}</p>
+          <button
+            onClick={loadTournaments}
+            className="border border-[#514534]/30 hover:border-primary-container/50 hover:bg-[#141312] text-[#d6c4ae] font-headline font-bold uppercase tracking-widest text-xs py-3 px-6 transition-all"
+          >
+            Try Again
+          </button>
+        </div>
+      ) : tournaments.length === 0 && !showCreate ? (
         <div className="p-8 text-center text-[#6B6760] bg-[#1d1b1a] font-body">
           No tournaments yet. Create one to get started!
         </div>
