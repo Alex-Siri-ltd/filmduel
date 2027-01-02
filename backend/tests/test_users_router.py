@@ -83,7 +83,10 @@ class TestDeleteAccount:
 
     def test_delete_account_calls_token_revocation(self):
         """DELETE /api/me revokes both Trakt and SIMKL tokens."""
-        user = _make_user()
+        user = _make_user(
+            trakt_access_token_enc=encrypt_token("trakt-token", purpose=TokenPurpose.OAUTH),
+            simkl_access_token_enc=encrypt_token("simkl-token", purpose=TokenPurpose.OAUTH),
+        )
         mock_db = AsyncMock()
 
         app.dependency_overrides[get_current_user] = lambda: user
@@ -93,26 +96,32 @@ class TestDeleteAccount:
         mock_trakt.revoke_token = AsyncMock()
         mock_simkl = MagicMock()
         mock_simkl.revoke_token = AsyncMock()
+        fake_settings = MagicMock(
+            TRAKT_CLIENT_ID="fake",
+            TRAKT_CLIENT_SECRET="fake-secret",
+            SIMKL_CLIENT_ID="fake",
+            SIMKL_CLIENT_SECRET="fake-secret",
+        )
 
         with patch(
-            "backend.routers.users.TraktClient", return_value=mock_trakt
+            "backend.services.retention.TraktClient", return_value=mock_trakt
         ), patch(
-            "backend.routers.users.SimklClient", return_value=mock_simkl
+            "backend.services.retention.SimklClient", return_value=mock_simkl
         ), patch(
-            "backend.routers.users.get_settings"
-        ) as mock_settings:
-            mock_settings.return_value = MagicMock(
-                TRAKT_CLIENT_ID="fake",
-                TRAKT_CLIENT_SECRET="fake-secret",
-                SIMKL_CLIENT_ID="fake",
-                SIMKL_CLIENT_SECRET="fake-secret",
-            )
+            "backend.services.retention.get_settings", return_value=fake_settings
+        ), patch(
+            "backend.routers.users.get_settings", return_value=fake_settings
+        ):
             with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
                 resp = client.delete("/api/me")
 
         assert resp.status_code == 204
-        mock_trakt.revoke_token.assert_awaited_once()
-        mock_simkl.revoke_token.assert_awaited_once()
+        mock_trakt.revoke_token.assert_awaited_once_with(
+            "trakt-token", client_secret="fake-secret"
+        )
+        mock_simkl.revoke_token.assert_awaited_once_with(
+            "simkl-token", client_secret="fake-secret"
+        )
 
     def test_delete_account_propagates_revocation_failure(self):
         """DELETE /api/me returns 500 when token revocation raises.
@@ -120,7 +129,10 @@ class TestDeleteAccount:
         The endpoint documents "best-effort" revocation but currently does not
         wrap calls in try/except, so failures propagate.
         """
-        user = _make_user()
+        user = _make_user(
+            trakt_access_token_enc=encrypt_token("trakt-token", purpose=TokenPurpose.OAUTH),
+            simkl_access_token_enc=None,
+        )
         mock_db = AsyncMock()
 
         app.dependency_overrides[get_current_user] = lambda: user
@@ -130,18 +142,20 @@ class TestDeleteAccount:
         mock_trakt.revoke_token = AsyncMock(
             side_effect=Exception("Trakt API down")
         )
+        fake_settings = MagicMock(
+            TRAKT_CLIENT_ID="fake",
+            TRAKT_CLIENT_SECRET="fake-secret",
+            SIMKL_CLIENT_ID="fake",
+            SIMKL_CLIENT_SECRET="fake-secret",
+        )
 
         with patch(
-            "backend.routers.users.TraktClient", return_value=mock_trakt
+            "backend.services.retention.TraktClient", return_value=mock_trakt
         ), patch(
-            "backend.routers.users.get_settings"
-        ) as mock_settings:
-            mock_settings.return_value = MagicMock(
-                TRAKT_CLIENT_ID="fake",
-                TRAKT_CLIENT_SECRET="fake-secret",
-                SIMKL_CLIENT_ID="fake",
-                SIMKL_CLIENT_SECRET="fake-secret",
-            )
+            "backend.services.retention.get_settings", return_value=fake_settings
+        ), patch(
+            "backend.routers.users.get_settings", return_value=fake_settings
+        ):
             with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
                 resp = client.delete("/api/me")
 

@@ -1019,6 +1019,43 @@ class TestSmokeSessionKey:
         assert exc_info.value.detail == "Invalid session"
         _assert_session_cookie_cleared(exc_info.value.headers["set-cookie"])
 
+    @staticmethod
+    def _make_linked_user(
+        *,
+        privacy_policy_accepted: bool = True,
+        pool_import_status: str | None = None,
+        pool_import_started_at: datetime | None = None,
+    ):
+        from backend.db_models import User
+
+        return User(
+            id=uuid.UUID(_SMOKE_USER_ID),
+            trakt_user_id="smoke-trakt",
+            trakt_access_token="trakt-access",
+            trakt_refresh_token="trakt-refresh",
+            simkl_user_id="smoke-simkl",
+            simkl_access_token="simkl-access",
+            simkl_refresh_token="simkl-refresh",
+            created_at=datetime.now(timezone.utc),
+            sync_ratings_to_trakt=False,
+            sync_ratings_to_simkl=False,
+            use_ai_features=True,
+            privacy_policy_accepted=privacy_policy_accepted,
+            privacy_policy_version=(
+                CURRENT_PRIVACY_POLICY_VERSION if privacy_policy_accepted else None
+            ),
+            pool_import_status=pool_import_status,
+            pool_import_started_at=pool_import_started_at,
+        )
+
+    @staticmethod
+    def _session_cookie(*, smoke: bool) -> str:
+        return (
+            pyjwt.encode(_make_jwt_payload(), _SMOKE_KEY, algorithm=JWT_ALGORITHM)
+            if smoke
+            else create_jwt(_SMOKE_USER_ID, SMOKE_SETTINGS)
+        )
+
     @pytest.mark.parametrize(
         ("smoke", "expected_tokens"),
         [
@@ -1034,7 +1071,6 @@ class TestSmokeSessionKey:
         self, monkeypatch, smoke, expected_tokens
     ):
         from backend.db import get_db
-        from backend.db_models import User
         from backend.main import app
         from backend.services import token_crypto
 
@@ -1044,19 +1080,7 @@ class TestSmokeSessionKey:
         monkeypatch.setattr(limiter, "enabled", False)
 
         try:
-            user = User(
-                id=uuid.UUID(_SMOKE_USER_ID),
-                trakt_access_token="trakt-access",
-                trakt_refresh_token="trakt-refresh",
-                simkl_access_token="simkl-access",
-                simkl_refresh_token="simkl-refresh",
-                created_at=datetime.now(timezone.utc),
-                sync_ratings_to_trakt=False,
-                sync_ratings_to_simkl=False,
-                use_ai_features=True,
-                privacy_policy_accepted=True,
-                privacy_policy_version=CURRENT_PRIVACY_POLICY_VERSION,
-            )
+            user = self._make_linked_user()
             stored_enc = (
                 user.trakt_access_token_enc,
                 user.trakt_refresh_token_enc,
@@ -1065,6 +1089,7 @@ class TestSmokeSessionKey:
             )
 
             db = _make_db()
+            db.scalar.side_effect = [_EPOCH, 0, 0]
             db.execute.return_value = MagicMock(
                 scalar_one_or_none=MagicMock(return_value=user)
             )
@@ -1080,19 +1105,17 @@ class TestSmokeSessionKey:
                     )
                 )
 
-            token = (
-                pyjwt.encode(_make_jwt_payload(), _SMOKE_KEY, algorithm=JWT_ALGORITHM)
-                if smoke
-                else create_jwt(_SMOKE_USER_ID, SMOKE_SETTINGS)
-            )
             app.dependency_overrides[get_db] = lambda: db
             with (
-                patch("backend.routers.users.run_pool_import", _record_tokens),
-                patch("backend.routers.users.backfill_posters_background", AsyncMock()),
+                patch(
+                    "backend.routers.users.force_pool_sync",
+                    new=AsyncMock(return_value=(user, True)),
+                ),
+                patch("backend.routers.users.backfill_posters_background", _record_tokens),
             ):
                 client = TestClient(app, headers=SPA_HEADERS)
-                client.cookies.set(COOKIE_NAME, token)
-                resp = client.post("/api/me/pool-import")
+                client.cookies.set(COOKIE_NAME, self._session_cookie(smoke=smoke))
+                resp = client.post("/api/sync")
 
             assert resp.status_code == 200, resp.text
             assert seen == [expected_tokens]
@@ -1102,12 +1125,133 @@ class TestSmokeSessionKey:
                 user.simkl_access_token_enc,
                 user.simkl_refresh_token_enc,
             ) == stored_enc
-            assert (
-                user.trakt_access_token,
-                user.trakt_refresh_token,
-                user.simkl_access_token,
-                user.simkl_refresh_token,
-            ) == ("trakt-access", "trakt-refresh", "simkl-access", "simkl-refresh")
+        finally:
+            app.dependency_overrides.clear()
+            token_crypto._fernet.cache_clear()
+
+    def test_smoke_key_delete_account_revokes_provider_tokens(self, monkeypatch):
+        from backend.db import get_db
+        from backend.main import app
+        from backend.services import token_crypto
+
+        revoke_settings = _make_settings(
+            SMOKE_SESSION_KEY=_SMOKE_KEY,
+            SMOKE_USER_ID=_SMOKE_USER_ID,
+            TRAKT_CLIENT_ID="trakt-id",
+            TRAKT_CLIENT_SECRET="trakt-secret",
+            SIMKL_CLIENT_ID="simkl-id",
+            SIMKL_CLIENT_SECRET="simkl-secret",
+            TOKEN_ENC_KEY="test-secret-key-for-unit-tests-32b",
+        )
+        monkeypatch.setattr(token_crypto, "get_settings", lambda: revoke_settings)
+        token_crypto._fernet.cache_clear()
+        monkeypatch.setattr("backend.routers.auth.get_settings", lambda: revoke_settings)
+        monkeypatch.setattr("backend.routers.users.get_settings", lambda: revoke_settings)
+        monkeypatch.setattr("backend.services.retention.get_settings", lambda: revoke_settings)
+        monkeypatch.setattr(limiter, "enabled", False)
+
+        mock_trakt = MagicMock()
+        mock_trakt.revoke_token = AsyncMock()
+        mock_simkl = MagicMock()
+        mock_simkl.revoke_token = AsyncMock()
+
+        try:
+            user = self._make_linked_user()
+            db = _make_db()
+            db.execute.return_value = MagicMock(
+                scalar_one_or_none=MagicMock(return_value=user)
+            )
+            app.dependency_overrides[get_db] = lambda: db
+            with (
+                patch("backend.services.retention.TraktClient", return_value=mock_trakt),
+                patch("backend.services.retention.SimklClient", return_value=mock_simkl),
+            ):
+                client = TestClient(app, headers=SPA_HEADERS)
+                client.cookies.set(COOKIE_NAME, self._session_cookie(smoke=True))
+                resp = client.delete("/api/me")
+
+            assert resp.status_code == 204, resp.text
+            mock_trakt.revoke_token.assert_awaited_once_with(
+                "trakt-access", client_secret="trakt-secret"
+            )
+            mock_simkl.revoke_token.assert_awaited_once_with(
+                "simkl-access", client_secret="simkl-secret"
+            )
+            db.commit.assert_awaited_once()
+        finally:
+            app.dependency_overrides.clear()
+            token_crypto._fernet.cache_clear()
+
+    @pytest.mark.parametrize(
+        ("smoke", "path", "body", "accepted"),
+        [
+            pytest.param(True, "/api/me/pool-import", None, True, id="smoke-retry"),
+            pytest.param(False, "/api/me/pool-import", None, True, id="secret-retry"),
+            pytest.param(
+                True,
+                "/api/me/consent",
+                {"version": CURRENT_PRIVACY_POLICY_VERSION},
+                False,
+                id="smoke-consent",
+            ),
+            pytest.param(
+                False,
+                "/api/me/consent",
+                {"version": CURRENT_PRIVACY_POLICY_VERSION},
+                False,
+                id="secret-consent",
+            ),
+        ],
+    )
+    def test_smoke_key_pool_import_preserves_status(
+        self, monkeypatch, smoke, path, body, accepted
+    ):
+        from backend.db import get_db
+        from backend.main import app
+        from backend.services import token_crypto
+
+        monkeypatch.setattr(token_crypto, "get_settings", _make_oauth_settings)
+        token_crypto._fernet.cache_clear()
+        monkeypatch.setattr("backend.routers.auth.get_settings", lambda: SMOKE_SETTINGS)
+        monkeypatch.setattr(limiter, "enabled", False)
+
+        prior_started_at = datetime.now(timezone.utc) - timedelta(hours=2)
+        try:
+            user = self._make_linked_user(
+                privacy_policy_accepted=accepted,
+                pool_import_status="failed",
+                pool_import_started_at=prior_started_at,
+            )
+            db = _make_db()
+            db.execute.return_value = MagicMock(
+                scalar_one_or_none=MagicMock(return_value=user)
+            )
+            app.dependency_overrides[get_db] = lambda: db
+            with (
+                patch("backend.routers.users.run_pool_import", new_callable=AsyncMock) as mock_import,
+                patch("backend.routers.users.backfill_posters_background", AsyncMock()),
+            ):
+                client = TestClient(app, headers=SPA_HEADERS)
+                client.cookies.set(COOKIE_NAME, self._session_cookie(smoke=smoke))
+                resp = client.post(path, json=body)
+
+            assert resp.status_code == 200, resp.text
+            assert user.privacy_policy_accepted is True
+            if smoke:
+                assert resp.json()["pool_import_status"] == "failed"
+                assert user.pool_import_status == "failed"
+                assert user.pool_import_started_at == prior_started_at
+                mock_import.assert_not_awaited()
+                if accepted:
+                    db.commit.assert_not_awaited()
+                else:
+                    db.commit.assert_awaited_once()
+            else:
+                assert resp.json()["pool_import_status"] == "importing"
+                assert user.pool_import_status == "importing"
+                assert user.pool_import_started_at > prior_started_at
+                mock_import.assert_awaited_once_with(user.id, user.pool_import_started_at)
+                db.commit.assert_awaited_once()
         finally:
             app.dependency_overrides.clear()
             token_crypto._fernet.cache_clear()

@@ -80,7 +80,7 @@ A session SHALL be carried in an httpOnly cookie holding a signed token. Each to
 
 ### Requirement: Smoke-test sessions have restricted privileges
 
-Where a smoke-test signing key is configured, sessions signed with it SHALL be accepted only for the configured smoke user, SHALL be refused admin access even if that user is an admin, SHALL never be renewed, SHALL have a bounded lifetime (at most 72 hours, non-future issue time, and matching original issue time), and SHALL NOT use the account's linked provider tokens. The service SHALL refuse to start when only one of the key and user is set, or when the key equals the session-signing key.
+When a smoke-test key is configured, sessions signed with it SHALL authenticate only the smoke user, SHALL be refused admin access, SHALL never be renewed, SHALL have a bounded lifetime (at most 72 hours, non-future issue time, matching original issue time), and SHALL NOT use linked provider tokens except to revoke them upstream on account deletion. Startup SHALL fail if only one setting is set or the key equals the session-signing key.
 
 #### Scenario: Another user's id
 - GIVEN a session signed with the smoke-test key and naming a user other than the smoke user
@@ -99,8 +99,13 @@ Where a smoke-test signing key is configured, sessions signed with it SHALL be a
 
 #### Scenario: Linked provider tokens are withheld
 - GIVEN a smoke user with a linked Trakt account
-- WHEN a smoke-test session starts a sync
-- THEN nothing is sent to Trakt with the user's token and the stored token is unchanged
+- WHEN a smoke-test session starts a sync or pool import
+- THEN nothing is sent to Trakt with the user's token, the stored token is unchanged, and any stored pool-import status is left unchanged
+
+#### Scenario: Account deletion still revokes provider tokens
+- GIVEN a smoke user with a linked Trakt account
+- WHEN a smoke-test session deletes the account
+- THEN the stored Trakt token is revoked upstream before the account is deleted without exposing the token to the session
 
 ### Requirement: Logout revokes every session
 

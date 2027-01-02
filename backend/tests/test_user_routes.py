@@ -35,6 +35,8 @@ def _make_user(*, trakt_token=None, simkl_token=None):
     user.id = uuid.uuid4()
     user.trakt_access_token = trakt_token or ""
     user.simkl_access_token = simkl_token or ""
+    user.trakt_access_token_enc = trakt_token
+    user.simkl_access_token_enc = simkl_token
     return user
 
 
@@ -97,8 +99,8 @@ def test_delete_account_clears_prefixed_cookie_with_secure():
 # ---------------------------------------------------------------------------
 
 
-@patch("backend.routers.users.TraktClient")
-@patch("backend.routers.users.SimklClient")
+@patch("backend.services.retention.TraktClient")
+@patch("backend.services.retention.SimklClient")
 def test_delete_account_no_providers_succeeds(mock_simkl_cls, mock_trakt_cls):
     """User with no linked providers can delete account without revocation errors."""
     fake_user = _make_user(trakt_token=None, simkl_token=None)

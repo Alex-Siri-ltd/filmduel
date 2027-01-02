@@ -186,14 +186,17 @@ def _plain_token(ciphertext: str | None, user_id) -> str | None:
     try:
         return decrypt_token(ciphertext, purpose=TokenPurpose.OAUTH)
     except TokenDecryptError:
-        logger.warning("purge_token_undecryptable user_id=%s", user_id)
+        logger.warning("revoke_token_undecryptable user_id=%s", user_id)
         return None
 
 
-async def _revoke_provider_tokens(row) -> None:
+async def revoke_provider_tokens(row) -> None:
     """Best-effort upstream revocation of a row's Trakt and SIMKL access tokens.
 
     ``row`` carries ``id``, ``trakt_access_token_enc`` and ``simkl_access_token_enc``.
+    Reads the encrypted columns directly rather than the ``EncryptedToken``
+    descriptors so account deletion still revokes grants during a smoke-key
+    session without exposing the tokens to that session (#1116).
     """
     settings = get_settings()
     trakt_token = _plain_token(row.trakt_access_token_enc, row.id)
@@ -238,7 +241,7 @@ async def purge_unconsented_accounts(db: AsyncSession) -> int:
     )
     rows = result.fetchall()
     for row in rows:
-        await _revoke_provider_tokens(row)
+        await revoke_provider_tokens(row)
     logger.info(
         "purged_unconsented_accounts count=%d retention_days=%d", len(rows), retention_days
     )
@@ -288,7 +291,7 @@ async def purge_dormant_provider_tokens(db: AsyncSession) -> int:
             )
         )
         for row in rows:
-            await _revoke_provider_tokens(row)
+            await revoke_provider_tokens(row)
     logger.info(
         "purged_dormant_provider_tokens count=%d retention_days=%d", len(rows), retention_days
     )
