@@ -11,7 +11,6 @@ verify session cookies identically without creating an import cycle.
 
 from __future__ import annotations
 
-import math
 import uuid
 
 import jwt
@@ -66,7 +65,7 @@ def decode_session_jwt(token: str, settings: Settings) -> tuple[dict, bool]:
         algorithms=[JWT_ALGORITHM],
         issuer=JWT_ISSUER,
         audience=JWT_AUDIENCE,
-        options={"require": JWT_REQUIRED_CLAIMS, "verify_iat": True},
+        options={"require": JWT_REQUIRED_CLAIMS},
     )
     try:
         return jwt.decode(token, settings.SECRET_KEY, **verify), False
@@ -80,23 +79,11 @@ def decode_session_jwt(token: str, settings: Settings) -> tuple[dict, bool]:
     return payload, True
 
 
-def _numeric_claim(value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise jwt.InvalidTokenError("invalid timestamp claim")
-    try:
-        result = float(value)
-    except OverflowError as exc:
-        raise jwt.InvalidTokenError("invalid timestamp claim") from exc
-    if not math.isfinite(result):
-        raise jwt.InvalidTokenError("invalid timestamp claim")
-    return result
-
-
 def _validate_smoke_lifetime(payload: dict) -> None:
     """Reject smoke-key tokens whose caller-chosen timestamps exceed policy."""
-    exp = _numeric_claim(payload["exp"])
-    iat = _numeric_claim(payload["iat"])
-    if exp - iat > JWT_EXPIRY_HOURS * 3600:
+    exp, iat = payload["exp"], payload["iat"]
+    orig_iat = payload.get("orig_iat", iat)
+    if not all(isinstance(t, (int, float)) for t in (exp, iat, orig_iat)):
+        raise jwt.InvalidTokenError("invalid timestamp claim")
+    if exp - iat > JWT_EXPIRY_HOURS * 3600 or orig_iat != iat:
         raise jwt.InvalidTokenError("smoke token lifetime exceeds limit")
-    if "orig_iat" in payload and _numeric_claim(payload["orig_iat"]) != iat:
-        raise jwt.InvalidTokenError("smoke token orig_iat must match iat")

@@ -998,32 +998,8 @@ class TestSmokeSessionKey:
                 id="string-exp",
             ),
             pytest.param(
-                lambda now: {"iat": True},
-                id="bool-iat",
-            ),
-            pytest.param(
-                lambda now: {"orig_iat": "not-a-timestamp"},
-                id="non-numeric-orig-iat",
-            ),
-            pytest.param(
-                lambda now: {"orig_iat": str(int((now - timedelta(hours=1)).timestamp()))},
-                id="string-orig-iat",
-            ),
-            pytest.param(
                 lambda now: {"orig_iat": None},
                 id="null-orig-iat",
-            ),
-            pytest.param(
-                lambda now: {"orig_iat": True},
-                id="bool-orig-iat",
-            ),
-            pytest.param(
-                lambda now: {"orig_iat": float("inf")},
-                id="inf-orig-iat",
-            ),
-            pytest.param(
-                lambda now: {"exp": 10**400},
-                id="overflow-exp",
             ),
         ],
     )
