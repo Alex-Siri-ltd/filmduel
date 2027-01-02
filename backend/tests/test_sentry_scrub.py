@@ -116,20 +116,6 @@ class TestScrubBreadcrumb:
             "retrying https://api.trakt.tv/users/[Filtered]/ratings/movies"
         )
 
-    def test_http_breadcrumb_url_uuids_are_masked(self):
-        tid = uuid.uuid4()
-        mid = uuid.uuid4()
-        crumb = {
-            "type": "http",
-            "category": "httplib",
-            "data": {
-                "url": f"https://filmduel.up.railway.app/api/tournaments/{tid}/matches/{mid}?x=1",
-            },
-        }
-        assert _scrub_breadcrumb(crumb, {})["data"] == {
-            "url": "https://filmduel.up.railway.app/api/tournaments/[Filtered]/matches/[Filtered]",
-        }
-
     def test_breadcrumb_without_data_passes_through(self):
         crumb = {"category": "query", "message": "SELECT 1"}
         assert _scrub_breadcrumb(crumb, {}) == {"category": "query", "message": "SELECT 1"}

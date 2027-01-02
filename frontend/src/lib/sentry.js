@@ -31,9 +31,8 @@ export function scrubEvent(event) {
     if (typeof request.url === "string") request.url = redactUrl(request.url);
     delete request.query_string;
     if (request.headers) {
-      for (const key of Object.keys(request.headers)) {
-        if (key.toLowerCase() === "referer") delete request.headers[key];
-      }
+      delete request.headers.Referer;
+      delete request.headers.referer;
     }
   }
   if (typeof event.message === "string") event.message = redactText(event.message);
@@ -59,7 +58,10 @@ export function initSentry(dsn = import.meta.env.VITE_SENTRY_DSN) {
   Sentry.init({
     dsn,
     sendDefaultPii: false,
-    integrations: [Sentry.breadcrumbsIntegration({ console: false, dom: false })],
+    integrations: [
+      Sentry.breadcrumbsIntegration({ dom: false }),
+      Sentry.consoleIntegration({ levels: [] }),
+    ],
     beforeSend: scrubEvent,
     beforeBreadcrumb: scrubBreadcrumb,
   });
