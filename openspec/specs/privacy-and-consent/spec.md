@@ -23,7 +23,7 @@ After sign-in, a user SHALL accept the current privacy policy version before any
 
 ### Requirement: Library reads need current consent
 
-Requests for a duel pair, rankings, ranking stats, the Letterboxd export, or tournaments (the list, a bracket, the next match, and the genre and pool-size helpers) SHALL be refused with "Privacy policy consent required" unless the user has accepted the current privacy policy version. The user's own data export, account deletion and access to their own feedback reports SHALL NOT depend on consent.
+Requests for a duel pair, rankings, ranking stats, the Letterboxd export, or tournaments (the list, a bracket, the next match, and the genre and pool-size helpers) SHALL be refused with "Privacy policy consent required" unless the user has accepted the current privacy policy version.
 
 #### Scenario: Pair requested after withdrawal
 - GIVEN a user who has withdrawn consent
