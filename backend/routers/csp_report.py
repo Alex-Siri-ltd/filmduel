@@ -81,7 +81,7 @@ async def csp_report(request: Request) -> Response:
     # learn nothing.
     try:
         payload = await request.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return Response(status_code=204)
 
     for violation in _violations(payload)[:_MAX_REPORTS]:
