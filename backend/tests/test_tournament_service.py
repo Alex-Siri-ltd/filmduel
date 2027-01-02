@@ -114,12 +114,13 @@ class TestGetFilteredRankedFilmsQuery:
         assert {1990, 1999} <= set(compiled.params.values())
 
     @pytest.mark.asyncio
-    async def test_invalid_decade_raises_before_querying(self):
+    @pytest.mark.parametrize("decade", ["abc", "99999999999s", "-199s", "1_990s"])
+    async def test_invalid_decade_raises_before_querying(self, decade):
         db = _db_returning()
 
-        with pytest.raises(InvalidFilterError, match="Invalid decade format"):
+        with pytest.raises(InvalidFilterError):
             await get_filtered_ranked_films(
-                db, uuid.uuid4(), "decade", "abc", media_type="movie", limit=24
+                db, uuid.uuid4(), "decade", decade, media_type="movie", limit=24
             )
         db.execute.assert_not_awaited()
 

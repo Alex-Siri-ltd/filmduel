@@ -23,7 +23,8 @@ from backend.services.bracket import (
 from backend.services.curator import CurationError, curate_tournament
 from backend.services.duel import apply_elo_result, lock_user_movie_pair
 from backend.services.quota import DailyQuota
-from backend.services.ranked_films import InvalidFilterError, ranked_user_movies_stmt
+from backend.services.ranked_films import ranked_user_movies_stmt
+from backend.services.rankings import parse_decade
 
 logger = logging.getLogger(__name__)
 
@@ -269,12 +270,8 @@ def _filtered_ranked_stmt(
             )
         )
     elif filter_type == "decade" and filter_value:
-        decade_str = filter_value.rstrip("s")
-        try:
-            decade_start = int(decade_str)
-        except ValueError:
-            raise InvalidFilterError("Invalid decade format")
-        stmt = stmt.where(Movie.year.between(decade_start, decade_start + 9))
+        decade_start, decade_end = parse_decade(filter_value)
+        stmt = stmt.where(Movie.year.between(decade_start, decade_end))
     return stmt
 
 
