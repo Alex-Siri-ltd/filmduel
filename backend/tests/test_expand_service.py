@@ -377,3 +377,66 @@ class TestTmdbExpansionIsMoviesOnly:
         assert added is False
         db.execute.assert_awaited_once()
         self._assert_filters_to_movies(db.execute.await_args.args[0])
+
+
+class TestUpsertFilmFromTmdbValidation:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "film",
+        [
+            {"tmdb_id": "123"},
+            {"tmdb_id": "123/../users"},
+            {"tmdb_id": 12.5},
+            {"tmdb_id": True},
+            {"tmdb_id": False},
+            {"tmdb_id": 0},
+            {"tmdb_id": -5},
+            {"tmdb_id": None},
+            {},
+        ],
+    )
+    async def test_rejects_invalid_tmdb_id(self, film):
+        db = AsyncMock()
+        lookup = AsyncMock()
+
+        with patch("backend.services.expand._lookup_trakt_id", lookup):
+            added = await _upsert_film_from_tmdb(db, uuid.uuid4(), film, MagicMock())
+
+        assert added is False
+        db.execute.assert_not_awaited()
+        lookup.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_accepts_positive_integer_tmdb_id(self):
+        movie_uuid = uuid.uuid4()
+        settings = MagicMock()
+
+        existing_result = MagicMock()
+        existing_result.first.return_value = None
+        upsert_result = MagicMock()
+        movie_select_result = MagicMock()
+        movie_select_result.scalar_one_or_none.return_value = movie_uuid
+        user_movie_result = MagicMock()
+        user_movie_result.rowcount = 1
+
+        db = AsyncMock()
+        db.execute = AsyncMock(
+            side_effect=[
+                existing_result,
+                upsert_result,
+                movie_select_result,
+                user_movie_result,
+            ]
+        )
+        lookup = AsyncMock(return_value=101)
+
+        with patch("backend.services.expand._lookup_trakt_id", lookup):
+            added = await _upsert_film_from_tmdb(
+                db,
+                uuid.uuid4(),
+                {"tmdb_id": 5, "title": "Valid Film", "year": 2024},
+                settings,
+            )
+
+        assert added is True
+        lookup.assert_awaited_once_with(5, settings)

@@ -160,3 +160,25 @@ class TestFetchSimilarFilms:
     async def test_non_200_returns_empty(self):
         with _tmdb(V4_TOKEN, {}, status_code=404):
             assert await fetch_similar_films(1) == []
+
+    @pytest.mark.asyncio
+    async def test_skips_invalid_ids_and_keeps_valid_items(self):
+        payload = {
+            "results": [
+                {"id": 5, "title": "First Valid", "release_date": "2020-01-01", "genre_ids": [28]},
+                {"id": "123", "title": "String Int"},
+                {"id": "123/../users", "title": "Path Traversal"},
+                {"id": 12.5, "title": "Float"},
+                {"id": True, "title": "Bool True"},
+                {"id": False, "title": "Bool False"},
+                {"id": 0, "title": "Zero"},
+                {"id": -7, "title": "Negative"},
+                {"id": None, "title": "Null"},
+                {"title": "Missing ID"},
+                {"id": 42, "title": "Second Valid", "release_date": "2021-05-01", "genre_ids": []},
+            ]
+        }
+        with _tmdb(V4_TOKEN, payload):
+            films = await fetch_similar_films(1)
+
+        assert [film["tmdb_id"] for film in films] == [5, 42]

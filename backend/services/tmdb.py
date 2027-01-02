@@ -123,6 +123,9 @@ async def fetch_similar_films(tmdb_id: int) -> list[dict]:
             data = resp.json()
             results = []
             for item in data.get("results", []):
+                film_id = item.get("id")
+                if type(film_id) is not int or film_id <= 0:
+                    continue
                 release_date = item.get("release_date", "")
                 year = (
                     int(release_date[:4])
@@ -136,7 +139,7 @@ async def fetch_similar_films(tmdb_id: int) -> list[dict]:
                 ]
                 results.append(
                     {
-                        "tmdb_id": item["id"],
+                        "tmdb_id": film_id,
                         "title": item.get("title", "Unknown"),
                         "year": year,
                         "overview": item.get("overview"),

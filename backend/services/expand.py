@@ -383,7 +383,7 @@ async def _upsert_film_from_tmdb(
 ) -> bool:
     """Upsert a TMDB-sourced film. Looks up trakt_id via existing DB or Trakt search API."""
     tmdb_id = film.get("tmdb_id")
-    if not tmdb_id:
+    if type(tmdb_id) is not int or tmdb_id <= 0:
         return False
 
     now = datetime.now(timezone.utc)
