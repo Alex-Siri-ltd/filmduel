@@ -82,7 +82,7 @@ Alembic migrations run automatically on container start.
 6. ELO ratings update after each duel (K=300/√(battles+1), default 1000)
 7. View your ranked list and export as Letterboxd-compatible CSV
 8. Ratings sync back to Trakt and/or SIMKL (whichever you've enabled) on a 1-10 scale
-9. Toggle AI Suggestions on/off from the nav settings panel (on by default) — disabling it hides the suggestions page and AI-curated tournament options
+9. Toggle AI Suggestions on/off from the sidebar, or from Settings in the bottom nav on phones (on by default) — disabling it hides the suggestions page and AI-curated tournament options
 
 ## Security
 

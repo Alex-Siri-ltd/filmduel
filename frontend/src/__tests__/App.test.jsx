@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import App from "../App";
@@ -356,5 +356,36 @@ describe("App", () => {
     await waitFor(() => {
       expect(screen.getByText("No rankings yet. Start dueling to build your list!")).toBeInTheDocument();
     });
+  });
+
+  it("reaches the privacy controls from the bottom nav, outside the desktop-only sidebar (#1107)", async () => {
+    vi.stubGlobal("fetch", vi.fn((url) => {
+      if (url === "/api/me") {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({
+            privacy_policy_accepted: true,
+            privacy_policy_version: "2.2",
+            use_ai_features: true,
+          }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 204, json: () => Promise.resolve(null) });
+    }));
+    render(
+      <MemoryRouter initialEntries={["/settings"]}>
+        <App />
+      </MemoryRouter>
+    );
+    const settingsLink = screen.getByRole("link", { name: "Settings" });
+    expect(settingsLink).toHaveAttribute("href", "/settings");
+    expect(settingsLink).toHaveAttribute("aria-current", "page");
+    const main = within(screen.getByRole("main"));
+    expect(await main.findByRole("button", { name: "Withdraw Consent" })).toBeInTheDocument();
+    expect(main.getByRole("link", { name: "Download My Data" })).toBeInTheDocument();
+    expect(main.getByRole("button", { name: "Delete My Account" })).toBeInTheDocument();
+    expect(main.getByRole("switch", { name: "AI Suggestions" })).toBeInTheDocument();
+    expect(screen.getAllByRole("switch", { name: "AI Suggestions" })).toHaveLength(1);
   });
 });
