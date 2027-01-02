@@ -16,7 +16,6 @@ from backend.services.pool import SYNC_COOLDOWN, populate_movie_pool
 from backend.services.token_refresh import (
     ensure_fresh_simkl_token,
     ensure_fresh_token,
-    lock_user_for_token_refresh,
     trakt_token_needs_refresh,
 )
 
@@ -85,7 +84,7 @@ async def force_pool_sync(user: User, db: AsyncSession) -> tuple[User, bool]:
     if trakt_token_needs_refresh(user):
         # populate_movie_pool commits before its first provider fetch, which
         # persists the new tokens and releases this lock.
-        user = await lock_user_for_token_refresh(user.id, db)
+        await db.refresh(user, with_for_update=True)
         user = await ensure_fresh_token(user, db)
     if user.simkl_access_token:
         user = await ensure_fresh_simkl_token(user, db)

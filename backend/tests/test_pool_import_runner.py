@@ -11,14 +11,27 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.db_models import User
-from backend.services.pool_import import (
+# Encrypted token columns need a TOKEN_ENC_KEY; set it and clear the cached
+# settings/Fernet so this file also passes when run alone.
+os.environ.setdefault("TOKEN_ENC_KEY", "test-secret-key-for-unit-tests-32b")
+
+from backend.config import get_settings  # noqa: E402
+
+get_settings.cache_clear()
+
+from backend.services.token_crypto import _fernet  # noqa: E402
+
+_fernet.cache_clear()
+
+from backend.db_models import User  # noqa: E402
+from backend.services.pool_import import (  # noqa: E402
     effective_status,
     force_pool_sync,
     run_pool_import,
@@ -123,13 +136,11 @@ class _RowSession:
         self.user = user
         self.holds_lock = False
 
-    async def execute(self, stmt):
-        if stmt._for_update_arg is not None and not self.holds_lock:
+    async def refresh(self, user, with_for_update=False):
+        if with_for_update and not self.holds_lock:
             await self.row.lock.acquire()
             self.holds_lock = True
-        if stmt.get_execution_options().get("populate_existing"):
-            self.row.load_into(self.user)
-        return MagicMock(scalar_one=MagicMock(return_value=self.user))
+        self.row.load_into(user)
 
     async def flush(self):
         pass
