@@ -11,6 +11,7 @@ verify session cookies identically without creating an import cycle.
 
 from __future__ import annotations
 
+import math
 import uuid
 
 import jwt
@@ -26,6 +27,7 @@ PAIR_TOKEN_TTL_SECONDS = 900
 JWT_ALGORITHM = "HS256"
 JWT_ISSUER = JWT_AUDIENCE = "filmduel"
 JWT_REQUIRED_CLAIMS = ["exp", "iat"]
+JWT_EXPIRY_HOURS = 72  # 3-day absolute lifetime per issued token
 
 
 def encode_pair_token(id_a: str, id_b: str, *, user_id: str) -> str:
@@ -64,7 +66,7 @@ def decode_session_jwt(token: str, settings: Settings) -> tuple[dict, bool]:
         algorithms=[JWT_ALGORITHM],
         issuer=JWT_ISSUER,
         audience=JWT_AUDIENCE,
-        options={"require": JWT_REQUIRED_CLAIMS},
+        options={"require": JWT_REQUIRED_CLAIMS, "verify_iat": True},
     )
     try:
         return jwt.decode(token, settings.SECRET_KEY, **verify), False
@@ -74,4 +76,27 @@ def decode_session_jwt(token: str, settings: Settings) -> tuple[dict, bool]:
     payload = jwt.decode(token, settings.SMOKE_SESSION_KEY, **verify)
     if not _is_smoke_user(payload.get("sub"), settings):
         raise jwt.InvalidTokenError("smoke session key is valid for the smoke user only")
+    _validate_smoke_lifetime(payload)
     return payload, True
+
+
+def _numeric_claim(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise jwt.InvalidTokenError("invalid timestamp claim")
+    try:
+        result = float(value)
+    except OverflowError as exc:
+        raise jwt.InvalidTokenError("invalid timestamp claim") from exc
+    if not math.isfinite(result):
+        raise jwt.InvalidTokenError("invalid timestamp claim")
+    return result
+
+
+def _validate_smoke_lifetime(payload: dict) -> None:
+    """Reject smoke-key tokens whose caller-chosen timestamps exceed policy."""
+    exp = _numeric_claim(payload["exp"])
+    iat = _numeric_claim(payload["iat"])
+    if exp - iat > JWT_EXPIRY_HOURS * 3600:
+        raise jwt.InvalidTokenError("smoke token lifetime exceeds limit")
+    if "orig_iat" in payload and _numeric_claim(payload["orig_iat"]) != iat:
+        raise jwt.InvalidTokenError("smoke token orig_iat must match iat")
