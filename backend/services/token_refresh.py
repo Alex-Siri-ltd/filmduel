@@ -29,6 +29,17 @@ def trakt_token_needs_refresh(user: User) -> bool:
     return expires_at - datetime.now(timezone.utc) <= timedelta(hours=1)
 
 
+def store_refreshed_trakt_tokens(user: User, tokens: dict) -> None:
+    """Put a Trakt refresh response on the user; KeyError if it has no access token."""
+    user.trakt_access_token = tokens["access_token"]
+    user.trakt_refresh_token = tokens.get("refresh_token", user.trakt_refresh_token)
+    ttl = tokens.get("expires_in")
+    if ttl is None:
+        logger.warning("Trakt refresh response missing expires_in; using default TTL")
+        ttl = TRAKT_TOKEN_DEFAULT_TTL_SECONDS
+    user.trakt_token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
+
+
 async def ensure_fresh_token(user: User, db: AsyncSession) -> User:
     """Refresh the Trakt access token if it expires within 1 hour.
 
@@ -38,7 +49,6 @@ async def ensure_fresh_token(user: User, db: AsyncSession) -> User:
     if not trakt_token_needs_refresh(user):
         return user
 
-    now = datetime.now(timezone.utc)
     settings = get_settings()
     client = TraktClient(client_id=settings.TRAKT_CLIENT_ID)
     tokens = await client.refresh_token(
@@ -47,14 +57,8 @@ async def ensure_fresh_token(user: User, db: AsyncSession) -> User:
         redirect_uri=settings.TRAKT_REDIRECT_URI,
     )
 
-    user.trakt_access_token = tokens["access_token"]
-    user.trakt_refresh_token = tokens.get("refresh_token", user.trakt_refresh_token)
-    ttl = tokens.get("expires_in")
-    if ttl is None:
-        logger.warning("Trakt refresh response missing expires_in; using default TTL")
-        ttl = TRAKT_TOKEN_DEFAULT_TTL_SECONDS
-    user.trakt_token_expires_at = now + timedelta(seconds=ttl)
-    user.last_seen_at = now
+    store_refreshed_trakt_tokens(user, tokens)
+    user.last_seen_at = datetime.now(timezone.utc)
     await db.flush()
 
     return user

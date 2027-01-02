@@ -29,7 +29,7 @@ A user SHALL sign in with their Trakt account through the OAuth2 Authorization C
 
 ### Requirement: Legacy Trakt accounts are adopted only on proof
 
-When a Trakt sign-in matches no account by immutable id but matches, by slug, an account with no immutable id recorded, it SHALL be attached to that account only if the account's own stored token resolves to the same immutable id. Otherwise the user SHALL get a separate account and the old one SHALL lose the slug. An admin account SHALL never be adopted this way.
+When a Trakt sign-in matches no account by immutable id but matches, by slug, an account with no immutable id recorded, it SHALL be attached to that account only if the account's own stored token resolves to the same immutable id. If it does not, the user SHALL get a separate account and the old one SHALL lose the slug. An admin account SHALL never be adopted this way.
 
 #### Scenario: Owner returns
 - GIVEN a legacy account whose stored token resolves to Trakt id T
@@ -40,6 +40,16 @@ When a Trakt sign-in matches no account by immutable id but matches, by slug, an
 - GIVEN a legacy account whose stored token resolves to Trakt id T
 - WHEN a different Trakt id signs in with the same slug
 - THEN they get a separate account and cannot reach the legacy account
+
+### Requirement: An unanswered ownership check changes no account
+
+When Trakt temporarily cannot answer the ownership check for a legacy account, the sign-in SHALL fail with a message to try again and no account SHALL be created. The legacy account SHALL keep its slug and any token renewed during the check, so that a later sign-in can still prove ownership.
+
+#### Scenario: Trakt fails while ownership is checked
+- GIVEN a legacy account whose stored token resolves to Trakt id T
+- WHEN Trakt id T signs in with the account's slug and Trakt times out or returns a server error during the check
+- THEN the sign-in fails and they are told to try again
+- AND once Trakt responds normally, their next sign-in reaches the legacy account
 
 ### Requirement: Legacy Trakt accounts can be bound in bulk
 

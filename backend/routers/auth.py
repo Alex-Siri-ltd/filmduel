@@ -34,6 +34,7 @@ from backend.db_models import User, provider_tokens_withheld
 from backend.services.account_linking import (
     SIMKL_COLUMNS,
     TRAKT_COLUMNS,
+    OwnershipCheckError,
     ProviderColumns,
     ProviderIdentity,
     ProviderProfileError,
@@ -473,13 +474,19 @@ async def _handle_oauth_callback(
         ttl = provider.default_ttl
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
 
-    user = await sign_in_user(
-        db,
-        provider.columns,
-        identity,
-        ProviderTokens(access_token, refresh_token, expires_at),
-        settings,
-    )
+    try:
+        user = await sign_in_user(
+            db,
+            provider.columns,
+            identity,
+            ProviderTokens(access_token, refresh_token, expires_at),
+            settings,
+        )
+    except OwnershipCheckError:
+        raise HTTPException(
+            status_code=502,
+            detail=f"{provider.name} did not respond, so sign-in failed. Please try again.",
+        ) from None
 
     # Initial import is deferred to consent acceptance (#571); only re-sync users
     # who have already accepted the privacy policy.
