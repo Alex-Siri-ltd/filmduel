@@ -50,6 +50,7 @@ from backend.routers.auth import (
     simkl_login,
 )
 from backend.utils.cookies import cookie_name
+from backend.services.account_linking import OwnershipCheckError
 from backend.services.token_refresh import (
     TRAKT_TOKEN_DEFAULT_TTL_SECONDS,
     ensure_fresh_token,
@@ -2577,13 +2578,29 @@ class TestPKCE:
         assert statements[2].startswith("UPDATE users SET trakt_user_id=")  # stale slug released
 
     @pytest.mark.asyncio
+    async def test_unanswered_legacy_ownership_check_raises_502(self, monkeypatch):
+        """The user is told to retry instead of landing in a new, empty account (#1131)."""
+        db = self._lookup_db(None, MagicMock())
+
+        with patch(
+            "backend.services.account_linking._legacy_row_belongs_to",
+            new_callable=AsyncMock,
+            side_effect=OwnershipCheckError,
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                await self._run_trakt_callback(monkeypatch, None, db=db)
+
+        assert exc_info.value.status_code == 502
+        assert "try again" in exc_info.value.detail
+
+    @pytest.mark.asyncio
     async def test_legacy_admin_row_is_never_adopted(self, monkeypatch):
         legacy = MagicMock()
         legacy.is_admin = True
         legacy.trakt_access_token = "tok"
         settings = MagicMock()
         from backend.services.account_linking import _legacy_row_belongs_to
-        assert await _legacy_row_belongs_to(legacy, "uuid-alice", settings) is False
+        assert await _legacy_row_belongs_to(AsyncMock(), legacy, "uuid-alice", settings) is False
 
     @pytest.mark.asyncio
     async def test_legacy_row_belongs_to_compares_profile_uuid(self, monkeypatch):
@@ -2596,8 +2613,8 @@ class TestPKCE:
         with patch("backend.services.clients.TraktClient") as client_cls:
             client_cls.return_value.get_profile = AsyncMock(return_value=profile)
             from backend.services.account_linking import _legacy_row_belongs_to
-            assert await _legacy_row_belongs_to(legacy, "uuid-alice", settings) is True
-            assert await _legacy_row_belongs_to(legacy, "uuid-mallory", settings) is False
+            assert await _legacy_row_belongs_to(AsyncMock(), legacy, "uuid-alice", settings) is True
+            assert await _legacy_row_belongs_to(AsyncMock(), legacy, "uuid-mallory", settings) is False
 
     @pytest.mark.asyncio
     async def test_new_holder_of_freed_slug_gets_a_new_account(self, monkeypatch):

@@ -15,6 +15,7 @@ from backend.db_models import User
 from backend.services.account_linking import (
     SIMKL_COLUMNS,
     TRAKT_COLUMNS,
+    OwnershipCheckError,
     ProviderIdentity,
     ProviderTokens,
     sign_in_user,
@@ -51,10 +52,10 @@ def trakt(monkeypatch) -> AsyncMock:
     return client
 
 
-def _unauthorized() -> httpx.HTTPStatusError:
+def _http_error(status: int) -> httpx.HTTPStatusError:
     request = httpx.Request("GET", "https://api.trakt.tv/users/settings")
     return httpx.HTTPStatusError(
-        "401", request=request, response=httpx.Response(401, request=request)
+        str(status), request=request, response=httpx.Response(status, request=request)
     )
 
 
@@ -70,7 +71,7 @@ class _ExpiredTokenTrakt:
         async def get_profile():
             if access_token == "refreshed-access":
                 return _profile(self.owner)
-            raise _unauthorized()
+            raise _http_error(401)
 
         async def refresh_token(token, **_):
             self.refreshed.append(token)
@@ -210,7 +211,7 @@ async def test_adopts_legacy_row_after_refreshing_its_expired_token(expired_trak
     ("owner", "refresh_result"),
     [
         ("uuid-mallory", {"access_token": "refreshed-access"}),
-        ("uuid-alice", _unauthorized()),
+        ("uuid-alice", _http_error(401)),
         ("uuid-alice", {}),
     ],
     ids=["refreshed-token-is-someone-elses", "refresh-rejected", "refresh-returns-nothing"],
@@ -229,6 +230,82 @@ async def test_refuses_legacy_row_when_refresh_proves_nothing(
     assert user is not legacy
     db.add.assert_called_once_with(user)
     assert legacy.trakt_uuid is None
+
+
+TEMPORARY_FAILURES = pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ReadTimeout("slow"),
+        _http_error(503),
+        _http_error(429),
+        ValueError("body is not JSON"),
+    ],
+    ids=["timeout", "5xx", "throttled", "not-json"],
+)
+
+
+def _assert_no_account_changed(db: AsyncMock, legacy: MagicMock) -> None:
+    db.add.assert_not_called()
+    assert all(s.startswith("SELECT") for s, _ in _statements(db))
+    assert (legacy.trakt_uuid, legacy.trakt_user_id) == (None, "alice")
+
+
+@pytest.mark.asyncio
+@TEMPORARY_FAILURES
+async def test_temporary_profile_failure_fails_sign_in_then_retry_adopts(trakt, failure):
+    trakt.get_profile.side_effect = failure
+    legacy = _legacy_row()
+    legacy.trakt_refresh_token = "stored-refresh"
+    db = _db(None, legacy)
+
+    with pytest.raises(OwnershipCheckError):
+        await sign_in_user(db, TRAKT_COLUMNS, ALICE, TOKENS, SETTINGS)
+
+    _assert_no_account_changed(db, legacy)
+    trakt.refresh_token.assert_not_called()
+
+    trakt.get_profile.side_effect = [_profile("uuid-alice")]
+    retry = _db(None, legacy)
+    assert await sign_in_user(retry, TRAKT_COLUMNS, ALICE, TOKENS, SETTINGS) is legacy
+
+
+@pytest.mark.asyncio
+@TEMPORARY_FAILURES
+async def test_temporary_refresh_failure_fails_sign_in(expired_trakt, failure):
+    expired_trakt.refresh_result = failure
+    legacy = _legacy_row()
+    legacy.trakt_refresh_token = "stored-refresh"
+    db = _db(None, legacy)
+
+    with pytest.raises(OwnershipCheckError):
+        await sign_in_user(db, TRAKT_COLUMNS, ALICE, TOKENS, SETTINGS)
+
+    _assert_no_account_changed(db, legacy)
+    assert legacy.trakt_refresh_token == "stored-refresh"
+
+
+@pytest.mark.asyncio
+async def test_failure_after_refresh_keeps_the_new_tokens_for_the_retry(trakt):
+    """The refresh spends the stored token and a failed sign-in rolls back (#1131)."""
+    trakt.get_profile.side_effect = [_http_error(401), _http_error(503)]
+    trakt.refresh_token.return_value = {
+        "access_token": "refreshed-access",
+        "refresh_token": "refreshed-refresh",
+        "expires_in": 7776000,
+    }
+    legacy = _legacy_row()
+    legacy.trakt_refresh_token = "stored-refresh"
+    db = _db(None, legacy)
+    committed = []
+    db.commit.side_effect = lambda: committed.append(
+        (legacy.trakt_access_token, legacy.trakt_refresh_token)
+    )
+
+    with pytest.raises(OwnershipCheckError):
+        await sign_in_user(db, TRAKT_COLUMNS, ALICE, TOKENS, SETTINGS)
+
+    _assert_no_account_changed(db, legacy)
+    assert committed == [("refreshed-access", "refreshed-refresh")]
 
 
 @pytest.mark.asyncio

@@ -14,12 +14,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import Settings
 from backend.db_models import User
 from backend.services.clients import make_trakt_client
+from backend.services.pool import describe_failure
+from backend.services.token_refresh import store_refreshed_trakt_tokens
 
 logger = logging.getLogger(__name__)
 
 
 class ProviderProfileError(Exception):
     """A provider's profile payload lacks the fields that identify an account."""
+
+
+class OwnershipCheckError(Exception):
+    """The provider gave no answer on who owns a legacy row; a retry may get one."""
 
 
 @dataclass(frozen=True)
@@ -109,7 +115,11 @@ async def sign_in_user(
     tokens: ProviderTokens,
     settings: Settings,
 ) -> User:
-    """Return the flushed account `identity` belongs to, creating it if none does."""
+    """Return the flushed account `identity` belongs to, creating it if none does.
+
+    Raises OwnershipCheckError, with no account created or changed hands, when
+    the provider cannot currently say who owns a matching legacy row.
+    """
     user = await _find_by_account_id(db, provider, identity)
     if provider.slug is not None:
         if user is None:
@@ -149,7 +159,7 @@ async def _adopt_legacy_row(
     )
     candidate = result.scalar_one_or_none()
     if candidate is not None and await _legacy_row_belongs_to(
-        candidate, identity.account_id, settings
+        db, candidate, identity.account_id, settings
     ):
         return candidate
     return None
@@ -200,15 +210,15 @@ def _upsert(
 
 
 async def _legacy_row_belongs_to(
-    legacy: User, provider_user_id: str, settings: Settings
+    db: AsyncSession, legacy: User, provider_user_id: str, settings: Settings
 ) -> bool:
     """Prove a pre-#684 row (trakt_uuid IS NULL) belongs to the account logging in.
 
     Slugs are reusable, so a slug match alone must not transfer the row
-    (SEC-01). The row's own stored access token is used to read
-    /users/settings; the row is adoptable only if that call returns the same
-    immutable uuid as the account now authenticating. One refresh is attempted
-    if the stored access token is rejected. Admin rows are never adoptable.
+    (SEC-01). The row is adoptable only if its own stored token resolves to the
+    same immutable uuid as the account now authenticating. Admin rows are never
+    adoptable. Raises OwnershipCheckError when Trakt gives no answer: a False
+    strands the row for good, so it must mean an actual refusal (#1131).
     """
     if legacy.is_admin:
         logger.warning(
@@ -218,40 +228,16 @@ async def _legacy_row_belongs_to(
     if not legacy.trakt_access_token:
         return False
 
-    async def _uuid_for(access_token: str) -> str | None:
-        client = make_trakt_client(settings, access_token=access_token)
-        try:
-            profile = await client.get_profile()
-        except httpx.HTTPError as exc:
-            logger.info(
-                "legacy_adoption_profile_failed legacy_user_id=%s error=%s",
-                legacy.id,
-                type(exc).__name__,
-            )
-            return None
-        try:
-            return str(profile["user"]["ids"]["uuid"])
-        except (KeyError, TypeError):
-            return None
-
-    found = await _uuid_for(legacy.trakt_access_token)
-
-    if found is None and legacy.trakt_refresh_token:
-        client = make_trakt_client(settings)
-        try:
-            tokens = await client.refresh_token(
-                legacy.trakt_refresh_token,
-                client_secret=settings.TRAKT_CLIENT_SECRET,
-                redirect_uri=settings.TRAKT_REDIRECT_URI,
-            )
-            found = await _uuid_for(tokens["access_token"])
-        except (httpx.HTTPError, KeyError) as exc:
-            logger.info(
-                "legacy_adoption_refresh_failed legacy_user_id=%s error=%s",
-                legacy.id,
-                type(exc).__name__,
-            )
-            found = None
+    try:
+        found = await _stored_token_uuid(db, legacy, settings)
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.error(
+            "legacy_adoption_check_failed legacy_user_id=%s error=%s",
+            legacy.id,
+            describe_failure(exc),
+        )
+        # The cause's message can quote headers or the body.
+        raise OwnershipCheckError from None
 
     ok = found is not None and hmac.compare_digest(found, provider_user_id)
     if not ok:
@@ -259,3 +245,65 @@ async def _legacy_row_belongs_to(
             "legacy_adoption_refused_uuid_mismatch legacy_user_id=%s", legacy.id
         )
     return ok
+
+
+async def _stored_token_uuid(
+    db: AsyncSession, legacy: User, settings: Settings
+) -> str | None:
+    """Return the Trakt uuid the row's stored token resolves to, None if it is dead.
+
+    One refresh is attempted if the stored access token is rejected.
+    """
+    found = await _uuid_for(legacy, settings)
+    if found is not None or not legacy.trakt_refresh_token:
+        return found
+
+    try:
+        tokens = await make_trakt_client(settings).refresh_token(
+            legacy.trakt_refresh_token,
+            client_secret=settings.TRAKT_CLIENT_SECRET,
+            redirect_uri=settings.TRAKT_REDIRECT_URI,
+        )
+        store_refreshed_trakt_tokens(legacy, tokens)
+    except KeyError:
+        logger.info("legacy_adoption_refresh_empty legacy_user_id=%s", legacy.id)
+        return None
+    except httpx.HTTPStatusError as exc:
+        if not _is_rejection(exc):
+            raise
+        logger.info(
+            "legacy_adoption_refresh_failed legacy_user_id=%s error=%s",
+            legacy.id,
+            describe_failure(exc),
+        )
+        return None
+    # The refresh may have spent the old refresh token, so the new pair must
+    # survive the rollback of a sign-in that fails after this point.
+    await db.commit()
+    return await _uuid_for(legacy, settings)
+
+
+async def _uuid_for(legacy: User, settings: Settings) -> str | None:
+    """Return the uuid behind the row's access token, None if Trakt rejects it."""
+    client = make_trakt_client(settings, access_token=legacy.trakt_access_token)
+    try:
+        profile = await client.get_profile()
+    except httpx.HTTPStatusError as exc:
+        if not _is_rejection(exc):
+            raise
+        logger.info(
+            "legacy_adoption_profile_failed legacy_user_id=%s error=%s",
+            legacy.id,
+            describe_failure(exc),
+        )
+        return None
+    try:
+        return str(profile["user"]["ids"]["uuid"])
+    except (KeyError, TypeError):
+        return None
+
+
+def _is_rejection(exc: httpx.HTTPStatusError) -> bool:
+    """True when Trakt refused the credentials, not when it timed out or throttled us."""
+    status = exc.response.status_code
+    return 400 <= status < 500 and status not in (408, 429)
