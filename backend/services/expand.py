@@ -18,6 +18,10 @@ from backend.db_models import Movie, PoolExpansion, User, UserMovie
 from backend.services.clients import make_trakt_client
 from backend.services.pool import build_movie_upsert
 from backend.services.tmdb import backfill_posters, fetch_similar_films
+from backend.services.token_refresh import (
+    ensure_fresh_token,
+    trakt_token_needs_refresh,
+)
 from backend.services.trakt import TraktClient
 
 logger = logging.getLogger(__name__)
@@ -41,9 +45,34 @@ async def expand_pool(user_id: uuid.UUID, media_type: str = "movie") -> int:
         return 0
 
 
+async def _refresh_expiring_trakt_token(user_id: uuid.UUID) -> None:
+    """Refresh and store the user's Trakt token if it is about to expire.
+
+    Uses its own session so the new token is committed even if the expansion
+    later rolls back, and the row lock is not held while titles are fetched. A
+    failed refresh is only logged: the stored token may still be valid, and the
+    TMDB source does not need it.
+    """
+    try:
+        async with async_session_factory() as db:
+            user = await db.get(User, user_id)
+            if user is None or not trakt_token_needs_refresh(user):
+                return
+            # FOR NO KEY UPDATE, not FOR UPDATE: this runs before the swipe
+            # request's own transaction commits, and its swipe_results inserts
+            # hold FOR KEY SHARE on this row, so FOR UPDATE would never return.
+            await db.refresh(user, with_for_update={"key_share": True})
+            await ensure_fresh_token(user, db)
+            await db.commit()
+    except Exception:
+        logger.exception("Trakt token refresh failed for user %s", user_id)
+
+
 async def _expand_pool_inner(user_id: uuid.UUID, media_type: str = "movie") -> int:
     settings = get_settings()
     total_added = 0
+
+    await _refresh_expiring_trakt_token(user_id)
 
     async with async_session_factory() as db:
         # Load user for Trakt credentials
