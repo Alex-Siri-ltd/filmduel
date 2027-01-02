@@ -77,8 +77,8 @@ def _rate_limit_key(request: Request) -> str:
         try:
             payload, _ = decode_session_jwt(token, settings)
             sub = payload.get("sub")
-            if isinstance(sub, str) and sub:
-                return f"user:{sub}"
+            if sub:
+                return f"user:{uuid.UUID(sub)}"
         except (jwt.PyJWTError, ValueError):
             pass
     return f"ip:{_client_ip(request)}"

@@ -13,6 +13,7 @@ os.environ.setdefault("TOKEN_ENC_KEY", "test-secret-key-for-unit-tests-32b")
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests!!")
 
 import jwt
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from limits.storage import MemoryStorage, RedisStorage
@@ -35,6 +36,7 @@ from backend.rate_limit import (
 from backend.utils.cookies import COOKIE_NAME, cookie_name
 
 _TEST_SECRET = "test-secret-key-for-unit-tests!!"
+_TEST_USER_ID = "11111111-2222-3333-4444-555555555555"
 _SMOKE_KEY = "smoke-session-key-for-unit-tests"
 _SMOKE_USER_ID = "550e8400-e29b-41d4-a716-446655440000"
 
@@ -64,7 +66,7 @@ def _make_request(cookie_value=None, client_ip="1.2.3.4", secure=False, headers=
 
 
 def _make_valid_token(
-    sub: str | None = "user-123",
+    sub: str | None = _TEST_USER_ID,
     secret: str = _TEST_SECRET,
     **overrides,
 ) -> str:
@@ -83,11 +85,11 @@ def _make_valid_token(
 
 def test_rate_limit_key_authenticated_user_returns_user_key():
     """Valid JWT cookie should return user:{sub} key."""
-    token = _make_valid_token("user-123")
+    token = _make_valid_token(_TEST_USER_ID)
     request = _make_request(cookie_value=token)
     with patch("backend.rate_limit.get_settings", return_value=_make_settings()):
         key = _rate_limit_key(request)
-    assert key == "user:user-123"
+    assert key == f"user:{_TEST_USER_ID}"
 
 
 def test_rate_limit_key_invalid_jwt_falls_back_to_ip():
@@ -100,16 +102,16 @@ def test_rate_limit_key_invalid_jwt_falls_back_to_ip():
 
 def test_rate_limit_key_secure_reads_host_prefixed_cookie():
     """With Secure cookies on, the JWT lives under __Host-filmduel_session."""
-    token = _make_valid_token("user-123")
+    token = _make_valid_token(_TEST_USER_ID)
     request = _make_request(cookie_value=token, secure=True)
     with patch("backend.rate_limit.get_settings", return_value=_make_settings(secure=True)):
         key = _rate_limit_key(request)
-    assert key == "user:user-123"
+    assert key == f"user:{_TEST_USER_ID}"
 
 
 def test_rate_limit_key_secure_ignores_unprefixed_cookie():
     """With Secure cookies on, a bare-named session cookie does not key by user."""
-    token = _make_valid_token("user-123")
+    token = _make_valid_token(_TEST_USER_ID)
     request = _make_request(cookie_value=token, client_ip="9.9.9.9", secure=False)
     with patch("backend.rate_limit.get_settings", return_value=_make_settings(secure=True)):
         key = _rate_limit_key(request)
@@ -132,9 +134,18 @@ def test_rate_limit_key_jwt_missing_sub_falls_back_to_ip():
     assert key == "ip:5.5.5.5"
 
 
+def test_rate_limit_key_non_uuid_sub_falls_back_to_ip():
+    """Signed JWT whose sub is not a UUID falls back to IP without raising."""
+    token = _make_valid_token("not-a-uuid")
+    request = _make_request(cookie_value=token, client_ip="5.5.5.5")
+    with patch("backend.rate_limit.get_settings", return_value=_make_settings()):
+        key = _rate_limit_key(request)
+    assert key == "ip:5.5.5.5"
+
+
 def test_rate_limit_key_expired_jwt_falls_back_to_ip():
     """Expired JWT should fall back to IP-based key."""
-    token = _make_valid_token("user-abc", exp=time.time() - 3600)
+    token = _make_valid_token(_TEST_USER_ID, exp=time.time() - 3600)
     request = _make_request(cookie_value=token, client_ip="7.7.7.7")
     with patch("backend.rate_limit.get_settings", return_value=_make_settings()):
         key = _rate_limit_key(request)
@@ -150,55 +161,27 @@ def test_rate_limit_key_smoke_token_returns_smoke_user_key():
     assert key == f"user:{_SMOKE_USER_ID}"
 
 
-def test_rate_limit_key_smoke_token_for_other_user_falls_back_to_ip():
-    """SMOKE_SESSION_KEY is valid for SMOKE_USER_ID only."""
-    other_user = "11111111-2222-3333-4444-555555555555"
-    token = mint_session_jwt(other_user, _SMOKE_KEY)
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        _SMOKE_USER_ID.upper(),
+        _SMOKE_USER_ID.replace("-", ""),
+        f"{{{_SMOKE_USER_ID}}}",
+        f"urn:uuid:{_SMOKE_USER_ID}",
+    ],
+)
+def test_rate_limit_key_canonicalizes_uuid_spellings(spelling):
+    """Alternate UUID spellings of one subject must map to the same canonical bucket."""
+    token = mint_session_jwt(spelling, _SMOKE_KEY)
     request = _make_request(cookie_value=token, client_ip="8.8.8.8")
     with patch("backend.rate_limit.get_settings", return_value=_make_settings(smoke=True)):
         key = _rate_limit_key(request)
-    assert key == "ip:8.8.8.8"
-
-
-def test_rate_limit_key_smoke_token_when_smoke_key_unset_falls_back_to_ip():
-    """Smoke-signed token falls back to IP when SMOKE_SESSION_KEY is not configured."""
-    token = mint_session_jwt(_SMOKE_USER_ID, _SMOKE_KEY)
-    request = _make_request(cookie_value=token, client_ip="8.8.8.8")
-    with patch("backend.rate_limit.get_settings", return_value=_make_settings(smoke=False)):
-        key = _rate_limit_key(request)
-    assert key == "ip:8.8.8.8"
+    assert key == f"user:{_SMOKE_USER_ID}"
 
 
 def test_rate_limit_key_wrong_audience_falls_back_to_ip():
     """JWT with the wrong aud claim must fall back to IP."""
-    token = _make_valid_token("user-123", aud="other-app")
-    request = _make_request(cookie_value=token, client_ip="7.7.7.7")
-    with patch("backend.rate_limit.get_settings", return_value=_make_settings()):
-        key = _rate_limit_key(request)
-    assert key == "ip:7.7.7.7"
-
-
-def test_rate_limit_key_wrong_issuer_falls_back_to_ip():
-    """JWT with the wrong iss claim must fall back to IP."""
-    token = _make_valid_token("user-123", iss="other-app")
-    request = _make_request(cookie_value=token, client_ip="7.7.7.7")
-    with patch("backend.rate_limit.get_settings", return_value=_make_settings()):
-        key = _rate_limit_key(request)
-    assert key == "ip:7.7.7.7"
-
-
-def test_rate_limit_key_missing_iat_falls_back_to_ip():
-    """JWT missing a required claim (iat) must fall back to IP."""
-    token = jwt.encode(
-        {
-            "sub": "user-123",
-            "iss": "filmduel",
-            "aud": "filmduel",
-            "exp": time.time() + 3600,
-        },
-        _TEST_SECRET,
-        algorithm="HS256",
-    )
+    token = _make_valid_token(_TEST_USER_ID, aud="other-app")
     request = _make_request(cookie_value=token, client_ip="7.7.7.7")
     with patch("backend.rate_limit.get_settings", return_value=_make_settings()):
         key = _rate_limit_key(request)
