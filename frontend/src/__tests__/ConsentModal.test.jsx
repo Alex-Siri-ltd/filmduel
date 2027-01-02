@@ -68,6 +68,15 @@ describe("ConsentModal", () => {
     expect(screen.getByText(/Feedback reports/i)).toHaveTextContent(/screenshot/i);
   });
 
+  it("discloses how rate-limit counters are keyed before and after sign-in", async () => {
+    await renderLoaded(<ConsentModal onAccepted={vi.fn()} />);
+
+    const hosting = screen.getByText(/Hosting and storage/i).closest("li");
+    expect(hosting).toHaveTextContent(/IP address before sign-in/i);
+    expect(hosting).toHaveTextContent(/account ID after sign-in/i);
+    expect(hosting).toHaveTextContent(/at most one day/i);
+  });
+
   // Read the processors from the policy itself so a service added there fails here
   // until the summary names it too.
   it("names every processor in the privacy policy's Third-Party Services list", async () => {
