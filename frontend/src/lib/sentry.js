@@ -13,18 +13,22 @@ export function stripQuery(url) {
   return url.split(/[?#]/, 1)[0];
 }
 
+export function redactUrl(url) {
+  return stripQuery(url)
+    .replace(PROVIDER_USER_PATH, "/users/[Filtered]")
+    .replace(UUID_IN_TEXT, "[Filtered]");
+}
+
 // Sentry keeps events after the account is deleted, so no user id may reach it
 // through error text, such as a failed fetch's message.
 export function redactText(text) {
-  return text
-    .replace(URL_IN_TEXT, (url) => stripQuery(url).replace(PROVIDER_USER_PATH, "/users/[Filtered]"))
-    .replace(UUID_IN_TEXT, "[Filtered]");
+  return text.replace(URL_IN_TEXT, redactUrl).replace(UUID_IN_TEXT, "[Filtered]");
 }
 
 export function scrubEvent(event) {
   const request = event.request;
   if (request) {
-    if (typeof request.url === "string") request.url = stripQuery(request.url);
+    if (typeof request.url === "string") request.url = redactUrl(request.url);
     delete request.query_string;
     if (request.headers) {
       delete request.headers.Referer;
@@ -42,7 +46,7 @@ export function scrubBreadcrumb(crumb) {
   const data = crumb.data;
   if (data) {
     for (const key of ["url", "from", "to"]) {
-      if (typeof data[key] === "string") data[key] = stripQuery(data[key]);
+      if (typeof data[key] === "string") data[key] = redactUrl(data[key]);
     }
   }
   if (typeof crumb.message === "string") crumb.message = redactText(crumb.message);
@@ -54,7 +58,10 @@ export function initSentry(dsn = import.meta.env.VITE_SENTRY_DSN) {
   Sentry.init({
     dsn,
     sendDefaultPii: false,
-    integrations: [Sentry.breadcrumbsIntegration({ console: false, dom: false })],
+    integrations: [
+      Sentry.breadcrumbsIntegration({ dom: false }),
+      Sentry.consoleIntegration({ levels: [] }),
+    ],
     beforeSend: scrubEvent,
     beforeBreadcrumb: scrubBreadcrumb,
   });
