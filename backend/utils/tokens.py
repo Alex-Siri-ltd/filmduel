@@ -26,6 +26,7 @@ PAIR_TOKEN_TTL_SECONDS = 900
 JWT_ALGORITHM = "HS256"
 JWT_ISSUER = JWT_AUDIENCE = "filmduel"
 JWT_REQUIRED_CLAIMS = ["exp", "iat"]
+JWT_EXPIRY_HOURS = 72  # 3-day absolute lifetime per issued token
 
 
 def encode_pair_token(id_a: str, id_b: str, *, user_id: str) -> str:
@@ -74,4 +75,15 @@ def decode_session_jwt(token: str, settings: Settings) -> tuple[dict, bool]:
     payload = jwt.decode(token, settings.SMOKE_SESSION_KEY, **verify)
     if not _is_smoke_user(payload.get("sub"), settings):
         raise jwt.InvalidTokenError("smoke session key is valid for the smoke user only")
+    _validate_smoke_lifetime(payload)
     return payload, True
+
+
+def _validate_smoke_lifetime(payload: dict) -> None:
+    """Reject smoke-key tokens whose caller-chosen timestamps exceed policy."""
+    exp, iat = payload["exp"], payload["iat"]
+    orig_iat = payload.get("orig_iat", iat)
+    if not all(isinstance(t, (int, float)) for t in (exp, iat, orig_iat)):
+        raise jwt.InvalidTokenError("invalid timestamp claim")
+    if exp - iat > JWT_EXPIRY_HOURS * 3600 or orig_iat != iat:
+        raise jwt.InvalidTokenError("smoke token lifetime exceeds limit")

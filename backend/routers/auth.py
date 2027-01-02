@@ -62,6 +62,7 @@ from backend.utils.cookies import (
 from backend.utils.tokens import (
     JWT_ALGORITHM,
     JWT_AUDIENCE,
+    JWT_EXPIRY_HOURS,
     JWT_ISSUER,
     decode_session_jwt,
 )
@@ -73,7 +74,6 @@ _SIMKL_TOKEN_DEFAULT_TTL_SECONDS = 31536000
 
 router = APIRouter(tags=["auth"])
 
-JWT_EXPIRY_HOURS = 72  # 3-day absolute lifetime per issued token
 REFRESH_INTERVAL = timedelta(hours=12)  # re-issue cookie at most once per 12h
 SESSION_MAX_LIFETIME = timedelta(days=30)  # absolute hard cap on total session lifetime
 

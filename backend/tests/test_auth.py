@@ -889,6 +889,136 @@ class TestSmokeSessionKey:
         assert resp.status_code == 200
         assert resp.json() == {"purged": 0}
 
+    @pytest.mark.parametrize(
+        "build_overrides",
+        [
+            pytest.param(
+                lambda now: {
+                    "iat": now,
+                    "exp": now + timedelta(days=365),
+                },
+                id="year-long",
+            ),
+            pytest.param(
+                lambda now: {
+                    "iat": now,
+                    "exp": now + timedelta(hours=JWT_EXPIRY_HOURS, seconds=1),
+                },
+                id="just-over-72h",
+            ),
+            pytest.param(
+                lambda now: {
+                    "iat": now - timedelta(hours=JWT_EXPIRY_HOURS + 1),
+                    "exp": now + timedelta(hours=1),
+                },
+                id="backdated-iat-over-72h",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_smoke_key_token_rejected_when_lifetime_exceeds_limit(
+        self, monkeypatch, build_overrides
+    ):
+        now = datetime.now(timezone.utc)
+        token = pyjwt.encode(
+            _make_jwt_payload(**build_overrides(now)),
+            _SMOKE_KEY,
+            algorithm=JWT_ALGORITHM,
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            await self._authenticate(monkeypatch, SMOKE_SETTINGS, token)
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.detail == "Invalid session"
+        _assert_session_cookie_cleared(exc_info.value.headers["set-cookie"])
+
+    @pytest.mark.asyncio
+    async def test_smoke_key_token_accepted_at_max_lifetime_with_matching_orig_iat(
+        self, monkeypatch
+    ):
+        iat = datetime.now(timezone.utc).timestamp() - 1
+        payload = _make_jwt_payload(
+            iat=iat,
+            orig_iat=iat,
+            exp=iat + JWT_EXPIRY_HOURS * 3600,
+        )
+        token = pyjwt.encode(payload, _SMOKE_KEY, algorithm=JWT_ALGORITHM)
+        assert await self._authenticate(monkeypatch, SMOKE_SETTINGS, token) == _SMOKE_USER_ID
+
+    @pytest.mark.asyncio
+    async def test_smoke_key_token_rejected_when_iat_in_future(self, monkeypatch):
+        now = datetime.now(timezone.utc)
+        future_iat = (now + timedelta(minutes=2)).timestamp()
+        payload = _make_jwt_payload(
+            iat=future_iat,
+            orig_iat=future_iat,
+            exp=future_iat + 600,
+        )
+        token = pyjwt.encode(payload, _SMOKE_KEY, algorithm=JWT_ALGORITHM)
+        with pytest.raises(HTTPException) as exc_info:
+            await self._authenticate(monkeypatch, SMOKE_SETTINGS, token)
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.detail == "Invalid session"
+        _assert_session_cookie_cleared(exc_info.value.headers["set-cookie"])
+
+    @pytest.mark.parametrize(
+        "orig_iat_offset",
+        [
+            pytest.param(timedelta(days=365), id="future-orig-iat"),
+            pytest.param(timedelta(seconds=-10), id="earlier-orig-iat"),
+            pytest.param(timedelta(seconds=10), id="later-orig-iat"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_smoke_key_token_rejected_when_orig_iat_differs_from_iat(
+        self, monkeypatch, orig_iat_offset
+    ):
+        now = datetime.now(timezone.utc)
+        iat = now - timedelta(minutes=5)
+        payload = _make_jwt_payload(
+            iat=iat.timestamp(),
+            orig_iat=(iat + orig_iat_offset).timestamp(),
+            exp=(now + timedelta(minutes=10)).timestamp(),
+        )
+        token = pyjwt.encode(payload, _SMOKE_KEY, algorithm=JWT_ALGORITHM)
+        with pytest.raises(HTTPException) as exc_info:
+            await self._authenticate(monkeypatch, SMOKE_SETTINGS, token)
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.detail == "Invalid session"
+        _assert_session_cookie_cleared(exc_info.value.headers["set-cookie"])
+
+    @pytest.mark.parametrize(
+        "build_overrides",
+        [
+            pytest.param(
+                lambda now: {"iat": str(int(now.timestamp()))},
+                id="string-iat",
+            ),
+            pytest.param(
+                lambda now: {"exp": str(int((now + timedelta(hours=1)).timestamp()))},
+                id="string-exp",
+            ),
+            pytest.param(
+                lambda now: {"orig_iat": None},
+                id="null-orig-iat",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_smoke_key_token_with_malformed_time_claims_raises_401(
+        self, monkeypatch, build_overrides
+    ):
+        now = datetime.now(timezone.utc)
+        token = pyjwt.encode(
+            _make_jwt_payload(**build_overrides(now)),
+            _SMOKE_KEY,
+            algorithm=JWT_ALGORITHM,
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            await self._authenticate(monkeypatch, SMOKE_SETTINGS, token)
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.detail == "Invalid session"
+        _assert_session_cookie_cleared(exc_info.value.headers["set-cookie"])
+
 
 # ---------------------------------------------------------------------------
 # ensure_fresh_token — default TTL fallback

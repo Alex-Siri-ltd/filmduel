@@ -80,7 +80,7 @@ A session SHALL be carried in an httpOnly cookie holding a signed token. Each to
 
 ### Requirement: Smoke-test sessions have restricted privileges
 
-Where a smoke-test signing key is configured, sessions signed with it SHALL be accepted only for the one configured smoke user, SHALL be refused admin access even if that user is an admin, and SHALL never be renewed. The service SHALL refuse to start when only one of the key and the user is set, or when the key equals the session-signing key.
+Where a smoke-test signing key is configured, sessions signed with it SHALL be accepted only for the configured smoke user, SHALL be refused admin access even if that user is an admin, SHALL never be renewed, and SHALL have a bounded lifetime (at most 72 hours, non-future issue time, and matching original issue time). The service SHALL refuse to start when only one of the key and user is set, or when the key equals the session-signing key.
 
 #### Scenario: Another user's id
 - GIVEN a session signed with the smoke-test key and naming a user other than the smoke user
@@ -91,6 +91,11 @@ Where a smoke-test signing key is configured, sessions signed with it SHALL be a
 - GIVEN a smoke-test session for a smoke user who is an admin
 - WHEN it requests an admin tool
 - THEN the request is refused with "Admin access required"
+
+#### Scenario: Over-long smoke-test session
+- GIVEN a session signed with the smoke-test key whose expiry is more than 72 hours after its issue time
+- WHEN it is used
+- THEN the request is rejected as an invalid session
 
 ### Requirement: Logout revokes every session
 
