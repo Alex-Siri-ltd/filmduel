@@ -121,8 +121,8 @@ def _is_transient(exc: Exception) -> bool:
     return False
 
 
-def _describe_failure(exc: Exception) -> str:
-    """Name the failure without its message: httpx embeds the request URL there."""
+def describe_failure(exc: Exception) -> str:
+    """Name the failure without its message, which can quote the request URL, headers or body."""
     if isinstance(exc, httpx.HTTPStatusError):
         return f"{type(exc).__name__} {exc.response.status_code}"
     return type(exc).__name__
@@ -143,13 +143,13 @@ async def _safe_fetch(
                 logger.warning(
                     "Transient error fetching %s (%s), retrying in %ss",
                     coro_func.__name__,
-                    _describe_failure(exc),
+                    describe_failure(exc),
                     delay,
                 )
                 await asyncio.sleep(delay)
                 continue
             logger.error(
-                "Failed to fetch %s (%s)", coro_func.__name__, _describe_failure(exc)
+                "Failed to fetch %s (%s)", coro_func.__name__, describe_failure(exc)
             )
             if failures is not None:
                 failures.append(coro_func.__name__)

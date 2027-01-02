@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import os
 import traceback
@@ -61,9 +62,7 @@ from backend.routers.users import (
 )
 from backend.services.pool import sync_pool_background
 from backend.services.pool_import import run_pool_import
-from backend.services.simkl import SimklClient
 from backend.services.tmdb import backfill_posters_background
-from backend.services.trakt import TraktClient
 from starlette.background import BackgroundTasks as BG
 
 
@@ -2806,7 +2805,7 @@ class TestPKCE:
                 )
         assert exc_info.value.status_code == 502
         assert "Trakt" in exc_info.value.detail
-        assert "status=503" in caplog.text
+        assert "503" in caplog.text
         assert "Traceback" not in caplog.text
 
     @pytest.mark.asyncio
@@ -2834,12 +2833,11 @@ class TestPKCE:
         ],
     )
     @pytest.mark.parametrize(
-        ("provider", "client_cls", "handler", "state_cookie", "pkce_cookie"),
+        ("provider", "handler", "state_cookie", "pkce_cookie"),
         [
-            ("Trakt", TraktClient, callback, OAUTH_STATE_COOKIE, OAUTH_PKCE_COOKIE),
+            ("Trakt", callback, OAUTH_STATE_COOKIE, OAUTH_PKCE_COOKIE),
             (
                 "SIMKL",
-                SimklClient,
                 simkl_callback,
                 OAUTH_SIMKL_STATE_COOKIE,
                 OAUTH_SIMKL_PKCE_COOKIE,
@@ -2852,7 +2850,6 @@ class TestPKCE:
         monkeypatch,
         caplog,
         provider,
-        client_cls,
         handler,
         state_cookie,
         pkce_cookie,
@@ -2870,13 +2867,9 @@ class TestPKCE:
             return failure
 
         monkeypatch.setattr(
-            client_cls,
-            "_client",
-            lambda self: httpx.AsyncClient(
-                base_url=self.BASE_URL,
-                headers=self._headers,
-                transport=httpx.MockTransport(respond),
-            ),
+            httpx,
+            "AsyncClient",
+            functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(respond)),
         )
         db = AsyncMock()
 
