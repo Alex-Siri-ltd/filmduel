@@ -3,7 +3,7 @@
 FROM node:26-alpine@sha256:dbaa92e5758cbbcf85d65d5403fdb530fe3442cbe8c6dbfb7ef23365450d5070 AS frontend-build
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json* ./
-RUN npm ci
+RUN npm ci --ignore-scripts
 COPY frontend/ ./
 # Railway passes the service variable of the same name at build time; empty disables frontend Sentry (#648).
 ARG VITE_SENTRY_DSN=

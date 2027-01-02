@@ -1,8 +1,9 @@
-"""Guard the CI supply-chain and secret-scoping contracts behind issues #795 and #1114.
+"""Guard the supply-chain and secret-scoping contracts behind issues #795, #1114 and #1125.
 
 Workflows hold deploy tokens, so every action they run must be pinned to an immutable
 commit, the Railway CLI the deploy jobs execute must be checksum-verified before use,
 and the staging deploy and smoke-test jobs must declare the staging environment.
+The production image build must not run npm packages' install scripts.
 """
 
 import re
@@ -10,7 +11,8 @@ from pathlib import Path
 
 import yaml
 
-WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 STAGING_PIPELINE = WORKFLOWS / "staging-pipeline.yml"
 PINNED_ACTION = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 
@@ -67,3 +69,11 @@ def test_staging_jobs_declare_staging_environment():
     jobs = _load(STAGING_PIPELINE)["jobs"]
     for job_name in ("deploy-staging", "smoke-tests"):
         assert jobs[job_name].get("environment") == "staging", job_name
+
+
+def test_image_build_skips_npm_install_scripts():
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text()
+    installs = re.findall(r"^RUN .*\bnpm (?:ci|install|i)\b.*$", dockerfile, re.MULTILINE)
+    assert installs, "expected the Dockerfile to install frontend dependencies with npm"
+    unsafe = [line for line in installs if "--ignore-scripts" not in line]
+    assert not unsafe, f"npm installs that run package scripts: {unsafe}"
