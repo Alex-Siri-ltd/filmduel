@@ -58,6 +58,12 @@ describe("PrivacyPolicy", () => {
       </MemoryRouter>
     );
     expect(screen.getByText(/Download My Data/)).toBeInTheDocument();
+    expect(screen.queryAllByText(/desktop navigation/i)).toHaveLength(0);
+    const settingsLinks = screen.getAllByRole("link", { name: "Settings" });
+    expect(settingsLinks).toHaveLength(3);
+    for (const link of settingsLinks) {
+      expect(link).toHaveAttribute("href", "/settings");
+    }
   });
 
   it("discloses the 180-day duel retention and the duel history kept until deletion", () => {

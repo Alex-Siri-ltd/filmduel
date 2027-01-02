@@ -8,6 +8,7 @@ import Login from "./pages/Login";
 import PrivacyPolicy from "./pages/PrivacyPolicy";
 import Duel from "./pages/Duel";
 import Rankings from "./pages/Rankings";
+import Settings from "./pages/Settings";
 import Swipe from "./pages/Swipe";
 import Tournaments from "./pages/Tournaments";
 import Suggestions from "./pages/Suggestions";
@@ -152,11 +153,19 @@ export default function App() {
               </ProtectedRoute>
             }
           />
+          <Route
+            path="/settings"
+            element={
+              <ProtectedRoute>
+                <Settings />
+              </ProtectedRoute>
+            }
+          />
         </Routes>
       </main>
       {/* Mobile bottom nav */}
       <nav className="fixed bottom-0 left-0 w-full z-50 flex flex-col items-center bg-[#0F0E0D]/80 backdrop-blur-xl md:hidden shadow-accent-bottom-nav">
-        {/* Media type toggle */}
+        {/* Media type toggle and settings */}
         <div className="flex w-full justify-center gap-1 px-4 pt-2 pb-1">
           <button
             onClick={() => setMediaType("movie")}
@@ -178,6 +187,17 @@ export default function App() {
           >
             Shows
           </button>
+          <a
+            href="/settings"
+            aria-current={location.pathname === "/settings" ? "page" : undefined}
+            className={`flex-1 py-1 text-center text-[10px] font-bold uppercase tracking-[0.1em] font-headline rounded-sm transition-colors ${
+              location.pathname === "/settings"
+                ? "text-primary-container bg-primary-container/10"
+                : "text-[#6B6760] hover:text-[#F5F0E8]"
+            }`}
+          >
+            Settings
+          </a>
         </div>
         <div className="flex justify-around items-center w-full px-4 py-2">
           <a

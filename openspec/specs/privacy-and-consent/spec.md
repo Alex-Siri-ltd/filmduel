@@ -50,6 +50,15 @@ A signed-in user SHALL be able to withdraw consent from the settings panel. With
 - WHEN they delete their account from the consent screen
 - THEN their account is deleted
 
+### Requirement: Privacy controls are reachable on every screen size
+
+A signed-in user who has accepted the current policy SHALL be able to reach, from the app's navigation on a phone as well as on a desktop, the controls to withdraw consent, download their data, delete their account and switch AI features off.
+
+#### Scenario: Phone user opens settings
+- GIVEN a consented user on a phone-width screen
+- WHEN they open Settings from the navigation
+- THEN they can withdraw consent, download their data, delete their account and switch AI features off
+
 ### Requirement: Destructive account actions need confirmation
 
 Choosing to delete the account or withdraw consent SHALL first show what will happen, and SHALL act only after a second, explicit confirmation. The user SHALL be able to cancel instead.
