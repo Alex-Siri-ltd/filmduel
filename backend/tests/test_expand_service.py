@@ -325,6 +325,13 @@ class _RowSession:
         pass
 
 
+_REFRESHED = {
+    "access_token": "new-access",
+    "refresh_token": "new-refresh",
+    "expires_in": 7776000,
+}
+
+
 class TestExpandRefreshesTraktToken:
     @staticmethod
     async def _expand(row, refresh_token, media_types):
@@ -367,11 +374,7 @@ class TestExpandRefreshesTraktToken:
 
         async def refresh(*args, **kwargs):
             await asyncio.sleep(0.01)  # let the other run reach its own refresh
-            return {
-                "access_token": "new-access",
-                "refresh_token": "new-refresh",
-                "expires_in": 7776000,
-            }
+            return _REFRESHED
 
         refresh_token = AsyncMock(side_effect=refresh)
         tokens_used = await self._expand(row, refresh_token, ["movie", "show"])
@@ -394,6 +397,22 @@ class TestExpandRefreshesTraktToken:
 
         refresh_token.assert_awaited_once()
         assert tokens_used == ["old-access"] * 3
+
+    @pytest.mark.asyncio
+    async def test_refreshed_token_stays_stored_when_the_expansion_fails(self):
+        row = _UserRow()
+
+        with (
+            patch(
+                "backend.services.expand._expand_from_anticipated",
+                side_effect=RuntimeError("expansion failed"),
+            ),
+            pytest.raises(RuntimeError, match="expansion failed"),
+        ):
+            await self._expand(row, AsyncMock(return_value=_REFRESHED), ["movie"])
+
+        assert row.columns["trakt_access_token"] == "new-access"
+        assert row.columns["trakt_refresh_token"] == "new-refresh"
 
 
 class TestExpandFromSimilar:
