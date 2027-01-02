@@ -34,6 +34,7 @@ requirements:
     source: back-ported
     acceptance:
       - "GET /auth/simkl/login redirects to SIMKL's authorize URL with state and PKCE cookies analogous to the Trakt flow"
+      - "While SIMKL_CLIENT_ID is empty, GET /auth/simkl/login and GET /auth/simkl/callback return 404 without contacting SIMKL, and the login page does not show SIMKL sign-in"
       - "A SIMKL-only user row has trakt_user_id NULL and simkl_user_id set"
     notes: "SIMKL tokens are long-lived; refresh is not implemented (a warning is logged near expiry) — see ensure_fresh_simkl_token."
 

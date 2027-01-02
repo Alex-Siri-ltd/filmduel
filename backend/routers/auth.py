@@ -515,7 +515,22 @@ async def callback(
     )
 
 
-@router.get("/auth/simkl/login")
+@router.get("/api/auth/providers")
+@limiter.limit("60/minute")
+async def get_auth_providers(
+    request: Request, settings: Settings = Depends(get_settings)
+) -> dict[str, bool]:
+    """Which optional sign-in providers to offer; public because the login page is."""
+    return {"simkl": settings.simkl_configured}
+
+
+def require_simkl_configured(settings: Settings = Depends(get_settings)) -> None:
+    """FastAPI dependency: refuse SIMKL sign-in on a deployment without a SIMKL application."""
+    if not settings.simkl_configured:
+        raise HTTPException(status_code=404, detail="SIMKL sign-in is not available")
+
+
+@router.get("/auth/simkl/login", dependencies=[Depends(require_simkl_configured)])
 @limiter.limit("10/minute")
 async def simkl_login(request: Request, settings: Settings = Depends(get_settings)):
     """Redirect the user to SIMKL's OAuth authorization page."""
@@ -543,7 +558,7 @@ async def simkl_login(request: Request, settings: Settings = Depends(get_setting
     return response
 
 
-@router.get("/auth/simkl/callback")
+@router.get("/auth/simkl/callback", dependencies=[Depends(require_simkl_configured)])
 @limiter.limit("10/minute")
 async def simkl_callback(
     code: str,
