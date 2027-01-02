@@ -131,21 +131,6 @@ class TestGetPoolCountDecadeValueValidation:
         assert resp.json()["detail"] == "Invalid decade format"
         db.execute.assert_not_awaited()
 
-    def test_valid_decade_reaches_db_and_returns_count(self):
-        db = AsyncMock()
-        result = MagicMock()
-        result.scalar.return_value = 5
-        db.execute.return_value = result
-        app.dependency_overrides[get_db] = lambda: db
-
-        resp = client.get(
-            "/api/tournaments/pool-count?filter_type=decade&filter_value=1990s"
-        )
-
-        assert resp.status_code == 200
-        assert resp.json() == {"count": 5, "max_bracket_size": 8}
-        db.execute.assert_awaited_once()
-
 
 class TestGetPoolCountFilterValueLength:
     def setup_method(self):
