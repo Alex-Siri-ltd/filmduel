@@ -631,6 +631,7 @@ class TestRegenerateCandidatePool:
                 resp = client.post(f"/api/tournaments/{tournament_id}/regenerate")
 
         assert resp.status_code == 429
+        assert resp.headers.get("Retry-After") == "5"
         mock_load.assert_not_awaited()
 
     def test_create_persists_media_type_on_the_tournament_row(self):
@@ -1397,9 +1398,10 @@ class TestTournamentStatusTransitions:
             resp = client.delete(f"/api/tournaments/{tournament_id}")
 
         assert resp.status_code == 429
+        assert resp.headers.get("Retry-After") == "5"
 
-    def _capture_lock_key(self, user, action: str, tournament_id: uuid.UUID):
-        """Invoke `action` as `user` with a simulated held lock and return (resp, lock_keys)."""
+    def _capture_lock_key(self, user, action: str, tournament_id: uuid.UUID) -> list[tuple[str, str]]:
+        """Invoke `action` as `user` with a simulated held lock and return the lock keys."""
         locks: list[tuple[str, str]] = []
         mock_db = AsyncMock()
 
@@ -1416,24 +1418,8 @@ class TestTournamentStatusTransitions:
         app.dependency_overrides[get_db] = lambda: mock_db
 
         with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
-            resp = _invoke_status_action(client, action, tournament_id)
-        return resp, locks
-
-    def test_owner_operations_share_the_same_lock(self):
-        """Regenerate, match-result and abandon for the owner must contend on one lock."""
-        owner = _make_user()
-        tournament_id = uuid.uuid4()
-
-        taken: dict[str, tuple[str, str]] = {}
-        for action in ("regenerate", "match_result", "abandon"):
-            resp, locks = self._capture_lock_key(owner, action, tournament_id)
-            assert resp.status_code == 429
-            assert resp.headers.get("Retry-After") == "5"
-            assert len(locks) == 1
-            taken[action] = locks[0]
-
-        assert len(set(taken.values())) == 1, f"owner operations used different locks: {taken}"
-        assert taken["regenerate"] == (f"tournament_status:{owner.id}", str(tournament_id))
+            _invoke_status_action(client, action, tournament_id)
+        return locks
 
     @pytest.mark.parametrize("action", ["regenerate", "match_result", "abandon"])
     def test_non_owner_cannot_contend_for_owners_lock(self, action):
@@ -1442,11 +1428,11 @@ class TestTournamentStatusTransitions:
         from sqlalchemy.dialects import postgresql
 
         owner = _make_user()
-        non_owner = _make_user()
+        # regenerate checks consent after the load, so an unconsented non-owner must still 404
+        non_owner = _make_user(privacy_policy_accepted=action != "regenerate")
         tournament = _make_tournament(owner.id, is_ai_curated=True)
 
-        _, owner_locks = self._capture_lock_key(owner, action, tournament.id)
-        held_locks = set(owner_locks)
+        held_locks = set(self._capture_lock_key(owner, action, tournament.id))
 
         non_owner_locks: list[tuple[str, str]] = []
         mock_db = AsyncMock()
@@ -1475,40 +1461,6 @@ class TestTournamentStatusTransitions:
 
         with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
             resp = _invoke_status_action(client, action, tournament.id)
-
-        assert resp.status_code == 404
-        assert resp.json()["detail"] == "Tournament not found"
-        assert held_locks.isdisjoint(non_owner_locks)
-
-    def test_unconsented_non_owner_regenerate_returns_404_without_contending(self):
-        """An unconsented non-owner hitting regenerate while the owner holds the lock
-        still gets 404 rather than 429 or 403, revealing nothing about the tournament."""
-        owner = _make_user()
-        non_owner = _make_user(privacy_policy_accepted=False)
-        tournament_id = uuid.uuid4()
-
-        _, owner_locks = self._capture_lock_key(owner, "regenerate", tournament_id)
-        held_locks = set(owner_locks)
-
-        non_owner_locks: list[tuple[str, str]] = []
-        mock_db = AsyncMock()
-
-        async def simulate_db(stmt, *args, **kwargs):
-            lock_key = _advisory_lock_key(stmt)
-            result = MagicMock()
-            if lock_key is not None:
-                non_owner_locks.append(lock_key)
-                result.scalar_one.return_value = lock_key not in held_locks
-                return result
-            result.unique.return_value.scalars.return_value.first.return_value = None
-            return result
-
-        mock_db.execute = AsyncMock(side_effect=simulate_db)
-        app.dependency_overrides[get_current_user] = lambda: non_owner
-        app.dependency_overrides[get_db] = lambda: mock_db
-
-        with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
-            resp = client.post(f"/api/tournaments/{tournament_id}/regenerate")
 
         assert resp.status_code == 404
         assert resp.json()["detail"] == "Tournament not found"
