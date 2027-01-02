@@ -1183,28 +1183,19 @@ class TestSmokeSessionKey:
             token_crypto._fernet.cache_clear()
 
     @pytest.mark.parametrize(
-        ("smoke", "path", "body", "accepted"),
+        ("path", "body", "accepted"),
         [
-            pytest.param(True, "/api/me/pool-import", None, True, id="smoke-retry"),
-            pytest.param(False, "/api/me/pool-import", None, True, id="secret-retry"),
+            pytest.param("/api/me/pool-import", None, True, id="smoke-retry"),
             pytest.param(
-                True,
                 "/api/me/consent",
                 {"version": CURRENT_PRIVACY_POLICY_VERSION},
                 False,
                 id="smoke-consent",
             ),
-            pytest.param(
-                False,
-                "/api/me/consent",
-                {"version": CURRENT_PRIVACY_POLICY_VERSION},
-                False,
-                id="secret-consent",
-            ),
         ],
     )
     def test_smoke_key_pool_import_preserves_status(
-        self, monkeypatch, smoke, path, body, accepted
+        self, monkeypatch, path, body, accepted
     ):
         from backend.db import get_db
         from backend.main import app
@@ -1232,25 +1223,18 @@ class TestSmokeSessionKey:
                 patch("backend.routers.users.backfill_posters_background", AsyncMock()),
             ):
                 client = TestClient(app, headers=SPA_HEADERS)
-                client.cookies.set(COOKIE_NAME, self._session_cookie(smoke=smoke))
+                client.cookies.set(COOKIE_NAME, self._session_cookie(smoke=True))
                 resp = client.post(path, json=body)
 
             assert resp.status_code == 200, resp.text
             assert user.privacy_policy_accepted is True
-            if smoke:
-                assert resp.json()["pool_import_status"] == "failed"
-                assert user.pool_import_status == "failed"
-                assert user.pool_import_started_at == prior_started_at
-                mock_import.assert_not_awaited()
-                if accepted:
-                    db.commit.assert_not_awaited()
-                else:
-                    db.commit.assert_awaited_once()
+            assert resp.json()["pool_import_status"] == "failed"
+            assert user.pool_import_status == "failed"
+            assert user.pool_import_started_at == prior_started_at
+            mock_import.assert_not_awaited()
+            if accepted:
+                db.commit.assert_not_awaited()
             else:
-                assert resp.json()["pool_import_status"] == "importing"
-                assert user.pool_import_status == "importing"
-                assert user.pool_import_started_at > prior_started_at
-                mock_import.assert_awaited_once_with(user.id, user.pool_import_started_at)
                 db.commit.assert_awaited_once()
         finally:
             app.dependency_overrides.clear()

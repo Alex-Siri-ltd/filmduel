@@ -117,9 +117,12 @@ async def accept_consent(
     """Record that the user has accepted the privacy policy (GDPR consent).
 
     The first acceptance also starts the initial provider import in the
-    background; its progress is reported as pool_import_status. Re-accepting
-    after a withdrawal starts no import if one began within SYNC_COOLDOWN, so a
-    withdraw/accept loop cannot outpace retry_pool_import (#969).
+    background; its progress is reported as pool_import_status. In a smoke-key
+    session, provider tokens are withheld so the import is skipped and
+    pool_import_status is left unchanged (stamping no status on first consent).
+    Re-accepting after a withdrawal starts no import if one began within
+    SYNC_COOLDOWN, so a withdraw/accept loop cannot outpace retry_pool_import
+    (#969).
     """
     if body.version != CURRENT_PRIVACY_POLICY_VERSION:
         raise HTTPException(

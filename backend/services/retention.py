@@ -218,6 +218,9 @@ async def purge_unconsented_accounts(db: AsyncSession) -> int:
     A withdrawn user looks never-consented on the consent columns, but keeps a
     pool_import_status from their first consent; a legacy pre-consent-gate
     account keeps rows in some table referencing users.id. Both are kept.
+    Exception: first consent recorded in a smoke-key session skips the import
+    and stamps no pool_import_status, so if it is later withdrawn with no
+    recorded rows the purge treats the account as never consented.
     Does not commit; caller must commit.
 
     Returns:
