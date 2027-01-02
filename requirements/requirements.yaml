@@ -93,7 +93,7 @@ requirements:
     acceptance:
       - "ensure_fresh_token refreshes when expires_at - now <= 1h and is a no-op otherwise"
       - "A refresh response missing expires_in falls back to Trakt's documented 90-day TTL"
-    notes: "Concurrent background refresh is serialized via SELECT ... FOR UPDATE on the user row (PR #511)."
+    notes: "Concurrent background refresh is serialized via SELECT ... FOR UPDATE on the user row (PR #511). Pool expansion (backend/services/expand.py::_refresh_expiring_trakt_token) takes FOR NO KEY UPDATE instead, which excludes the same refreshers but does not wait on the FOR KEY SHARE lock its own still-open swipe request holds; pinned by backend/tests/test_expand_service.py::TestExpandRefreshesTraktToken."
 
   # ── Consent, privacy & data lifecycle ───────────────────────────────────
 

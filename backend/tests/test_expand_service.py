@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -32,6 +34,7 @@ def _make_user(user_id=None):
     user = MagicMock()
     user.id = user_id or uuid.uuid4()
     user.trakt_access_token = "fake-token"
+    user.trakt_token_expires_at = None
     user.trakt_user_id = "testuser"
     return user
 
@@ -262,6 +265,135 @@ class TestExpandPoolInner:
             result = await _expand_pool_inner(uuid.uuid4(), "movie")
 
         assert result == 0
+
+
+class _UserRow:
+    """A stored users row with an expiring Trakt token, and its row lock."""
+
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.columns = {
+            "trakt_access_token": "old-access",
+            "trakt_refresh_token": "old-refresh",
+            "trakt_token_expires_at": datetime.now(timezone.utc)
+            + timedelta(minutes=30),
+        }
+
+
+class _RowSession:
+    """An AsyncSession stand-in whose row lock really blocks other sessions."""
+
+    def __init__(self, row: _UserRow):
+        self.row = row
+        self.holds_lock = False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        self._release()
+
+    def _release(self):
+        if self.holds_lock:
+            self.holds_lock = False
+            self.row.lock.release()
+
+    async def get(self, model, user_id):
+        self.user = SimpleNamespace(**self.row.columns)
+        return self.user
+
+    async def refresh(self, user, with_for_update):
+        # Any stronger lock deadlocks against the swipe request's transaction.
+        assert with_for_update == {"key_share": True}
+        await self.row.lock.acquire()
+        self.holds_lock = True
+        vars(user).update(self.row.columns)
+
+    async def commit(self):
+        self.row.columns = dict(vars(self.user))
+        self._release()
+
+    async def execute(self, stmt):
+        result = MagicMock()
+        result.all.return_value = []
+        return result
+
+    async def flush(self):
+        pass
+
+    def add(self, obj):
+        pass
+
+
+class TestExpandRefreshesTraktToken:
+    @staticmethod
+    async def _expand(row, refresh_token, media_types):
+        """Run overlapping expansions; return the token each Trakt source used."""
+        tokens_used = []
+
+        def make_client(settings, access_token):
+            tokens_used.append(access_token)
+            client = AsyncMock()
+            client.get_recommendations.return_value = []
+            client.get_anticipated.return_value = []
+            client.get_popular_page.return_value = []
+            return client
+
+        with (
+            patch(
+                "backend.services.expand.async_session_factory",
+                side_effect=lambda: _RowSession(row),
+            ),
+            patch(
+                "backend.services.expand.try_acquire_xact_lock",
+                new=AsyncMock(return_value=True),
+            ),
+            patch(
+                "backend.services.expand.get_settings",
+                return_value=MagicMock(TMDB_API_KEY=""),
+            ),
+            patch("backend.services.expand.make_trakt_client", make_client),
+            patch("backend.services.token_refresh.TraktClient") as refresh_client,
+        ):
+            refresh_client.return_value.refresh_token = refresh_token
+            await asyncio.gather(
+                *(_expand_pool_inner(uuid.uuid4(), m) for m in media_types)
+            )
+        return tokens_used
+
+    @pytest.mark.asyncio
+    async def test_overlapping_runs_refresh_an_expiring_token_once(self):
+        row = _UserRow()
+
+        async def refresh(*args, **kwargs):
+            await asyncio.sleep(0.01)  # let the other run reach its own refresh
+            return {
+                "access_token": "new-access",
+                "refresh_token": "new-refresh",
+                "expires_in": 7776000,
+            }
+
+        refresh_token = AsyncMock(side_effect=refresh)
+        tokens_used = await self._expand(row, refresh_token, ["movie", "show"])
+
+        refresh_token.assert_awaited_once()
+        assert refresh_token.await_args.args == ("old-refresh",)
+        assert tokens_used == ["new-access"] * 6  # three Trakt sources per run
+        assert row.columns["trakt_access_token"] == "new-access"
+        assert row.columns["trakt_refresh_token"] == "new-refresh"
+        assert row.columns["trakt_token_expires_at"] > datetime.now(
+            timezone.utc
+        ) + timedelta(days=89)
+
+    @pytest.mark.asyncio
+    async def test_failed_refresh_still_expands_with_the_stored_token(self):
+        row = _UserRow()
+        refresh_token = AsyncMock(side_effect=httpx.ConnectError("trakt down"))
+
+        tokens_used = await self._expand(row, refresh_token, ["movie"])
+
+        refresh_token.assert_awaited_once()
+        assert tokens_used == ["old-access"] * 3
 
 
 class TestExpandFromSimilar:
