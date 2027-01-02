@@ -85,6 +85,7 @@ describe("SwipeCard", () => {
   });
 
   it("snaps back when drag does not reach threshold", () => {
+    vi.useFakeTimers();
     const onSwipe = vi.fn();
     render(<SwipeCard movie={baseMovie} onSwipe={onSwipe} />);
 
@@ -94,6 +95,7 @@ describe("SwipeCard", () => {
     fireEvent.mouseMove(card, { clientX: 30 }); // below 80px threshold
     fireEvent.mouseUp(card);
 
+    vi.advanceTimersByTime(400);
     expect(onSwipe).not.toHaveBeenCalled();
   });
 

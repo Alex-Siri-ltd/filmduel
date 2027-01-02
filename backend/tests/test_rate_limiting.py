@@ -13,8 +13,6 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests!!")
 import pytest
 from fastapi.testclient import TestClient
 
-from datetime import datetime, timezone
-
 from backend.main import app
 from backend.tests import SPA_HEADERS
 from backend.db import get_db
@@ -217,28 +215,14 @@ def test_list_tournaments_endpoint_reachable():
 # ---------------------------------------------------------------------------
 
 
-def test_list_tournaments_returns_at_most_100_results():
-    """list_tournaments must not exceed 100 results."""
+def test_list_tournaments_query_includes_limit_clause():
+    """The DB query for list_tournaments must include LIMIT 100 (safety cap)."""
+    from sqlalchemy.dialects import sqlite
+
     fake_user = _make_user()
     mock_db = AsyncMock()
-
-    now = datetime.now(timezone.utc)
-    fake_tournaments = []
-    for i in range(100):
-        t = MagicMock()
-        t.status = "completed"
-        t.matches = []
-        t.id = uuid.uuid4()
-        t.name = f"Tournament {i}"
-        t.bracket_size = 8
-        t.media_type = "movie"
-        t.created_at = now
-        fake_tournaments.append(t)
-
     mock_result = MagicMock()
-    mock_result.unique.return_value.scalars.return_value.all.return_value = (
-        fake_tournaments
-    )
+    mock_result.unique.return_value.scalars.return_value.all.return_value = []
     mock_db.execute.return_value = mock_result
 
     app.dependency_overrides[get_current_user] = lambda: fake_user
@@ -248,26 +232,8 @@ def test_list_tournaments_returns_at_most_100_results():
         resp = client.get("/api/tournaments")
 
     assert resp.status_code == 200
-    assert len(resp.json()) <= 100
-
-
-@pytest.mark.asyncio
-async def test_list_tournaments_query_includes_limit_clause():
-    """The DB query for list_tournaments must include LIMIT 100 (safety cap)."""
-    from sqlalchemy.dialects import sqlite
-    from sqlalchemy import select
-    from backend.db_models import Tournament
-    from sqlalchemy.orm import joinedload
-
-    # Reconstruct the query as written in the router and check it has LIMIT
-    stmt = (
-        select(Tournament)
-        .options(joinedload(Tournament.matches))
-        .where(Tournament.user_id == uuid.uuid4())
-        .order_by(Tournament.created_at.desc())
-        .limit(100)  # safety cap — prevents unbounded result sets per user
-    )
-    compiled = stmt.compile(
+    call_args = mock_db.execute.call_args[0][0]
+    compiled = call_args.compile(
         dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}
     )
     assert re.search(r'\bLIMIT\s+100\b', str(compiled), re.IGNORECASE)
