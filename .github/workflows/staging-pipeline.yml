@@ -23,6 +23,7 @@ jobs:
   deploy-staging:
     name: Deploy to staging
     runs-on: ubuntu-latest
+    environment: staging
     timeout-minutes: 52  # guard: Railway build ≤22 min + 16 min health-poll + 7 min railway-up retries + 7 min buffer
     # Only deploy commits pushed to main in this repository (never pull_request
     # runs, whose head branch could also be named "main" in a fork).
@@ -116,6 +117,7 @@ jobs:
     name: Smoke tests against staging
     runs-on: ubuntu-latest
     needs: deploy-staging
+    environment: staging
     env:
       STAGING_URL: ${{ secrets.STAGING_URL }}
     steps:

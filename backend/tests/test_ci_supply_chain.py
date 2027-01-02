@@ -1,7 +1,8 @@
-"""Guard the CI supply-chain integrity contract behind issue #795.
+"""Guard the CI supply-chain and secret-scoping contracts behind issues #795 and #1114.
 
 Workflows hold deploy tokens, so every action they run must be pinned to an immutable
-commit, and the Railway CLI the deploy jobs execute must be checksum-verified before use.
+commit, the Railway CLI the deploy jobs execute must be checksum-verified before use,
+and the staging deploy and smoke-test jobs must declare the staging environment.
 """
 
 import re
@@ -60,3 +61,9 @@ def test_railway_cli_is_verified_before_use():
         assert verify is not None, f"{job_name} installs Railway CLI without sha256sum -c"
         first_use = next(i for i, line in enumerate(lines) if "tar " in line)
         assert verify < first_use, f"{job_name} extracts Railway CLI before verifying it"
+
+
+def test_staging_jobs_declare_staging_environment():
+    jobs = _load(STAGING_PIPELINE)["jobs"]
+    for job_name in ("deploy-staging", "smoke-tests"):
+        assert jobs[job_name].get("environment") == "staging", job_name
