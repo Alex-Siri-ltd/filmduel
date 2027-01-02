@@ -18,8 +18,9 @@ from sqlalchemy.orm import joinedload
 
 from backend.db_models import Movie, Suggestion, UserMovie
 from backend.rate_limit import record_empty_suggestions
-from backend.services.curator import elo_tier, sanitize_llm_input
+from backend.services.curator import elo_tier
 from backend.services.llm import LLMResponseError, chat_completion, parse_json_response
+from backend.services.llm_input import DATA_INSTRUCTION, as_data, sanitize_llm_input
 from backend.services.quota import DailyQuota
 from backend.services.ranked_films import ranked_user_movies_stmt
 
@@ -175,7 +176,8 @@ async def _call_llm(taste_profile: dict, candidates: list[dict]) -> list | None:
         "- Only use trakt_ids from the candidate list\n"
         "- Each reason should reference specific aspects of the user's taste\n"
         "- Aim for variety: don't pick 6 films from the same genre\n"
-        "- Prefer films with higher community ratings when taste-fit is similar"
+        "- Prefer films with higher community ratings when taste-fit is similar\n"
+        f"- {DATA_INSTRUCTION}"
     )
 
     def _safe_genres(item: dict) -> str:
@@ -192,8 +194,7 @@ async def _call_llm(taste_profile: dict, candidates: list[dict]) -> list | None:
         rating = c["community_rating"] or "N/A"
         return f"- trakt_id={c['trakt_id']}: {title} ({c['year']}) [{_safe_genres(c)}] rating={rating}"
 
-    user_message = (
-        "## User Taste Profile\n\n"
+    taste_profile_text = (
         "**Top 10 favorites (most preferred):**\n"
         + "\n".join(_safe_film_line(f) for f in taste_profile["top_10"])
         + "\n\n**Bottom 5 (least preferred):**\n"
@@ -204,8 +205,14 @@ async def _call_llm(taste_profile: dict, candidates: list[dict]) -> list | None:
             for g, elo in taste_profile["genre_affinities"].items()
         )
         + f"\n\nTotal ranked films: {taste_profile['total_ranked']}"
+    )
+    candidates_text = "\n".join(_safe_candidate_line(c) for c in candidates)
+
+    user_message = (
+        "## User Taste Profile\n\n"
+        + as_data(f"\n{taste_profile_text}\n")
         + f"\n\n## Candidate Films (pick {NUM_PICKS} from these)\n\n"
-        + "\n".join(_safe_candidate_line(c) for c in candidates)
+        + as_data(f"\n{candidates_text}\n")
     )
 
     try:
