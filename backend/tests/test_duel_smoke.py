@@ -88,7 +88,7 @@ def test_no_pair_explains_seen_films():
 
 
 def test_missing_consent_explains_privacy_policy():
-    fake = FakeRequest((200, PAIR), (403, {"detail": "consent required"}))
+    fake = FakeRequest((403, {"detail": "consent required"}))
     with pytest.raises(SmokeFailure, match="privacy policy"):
         run("https://env.example", "u", "k", request=fake)
 

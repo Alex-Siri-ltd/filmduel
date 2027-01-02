@@ -200,12 +200,15 @@ POST /api/tournaments
 
 GET  /api/tournaments
      List user's tournaments (active first, then completed)
+     403 { detail: "Privacy policy consent required" } — when policy not accepted
 
 GET  /api/tournaments/:id
      Full bracket state — all rounds, all matches, winners filled in so far
+     403 { detail: "Privacy policy consent required" } — when policy not accepted
 
 GET  /api/tournaments/:id/next
      Next unplayed match (skips byes, which are auto-resolved on creation)
+     403 { detail: "Privacy policy consent required" } — when policy not accepted
 
 POST /api/tournaments/:id/matches/:match_id
      Body: { winner_movie_id }
