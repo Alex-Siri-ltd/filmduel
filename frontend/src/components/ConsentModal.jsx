@@ -41,7 +41,7 @@ export default function ConsentModal({ onAccepted }) {
           <li>• <strong>AI-Curated Tournaments</strong> — candidate films (title, year, genres, preference tier, duel count) plus any theme or filter you enter are sent to {gatewayName}</li>
           <li>• Raw ELO scores and account identifiers are never transmitted</li>
           <li>• Feedback reports you choose to send, including any screenshot you attach (stored encrypted)</li>
-          <li>• Hosting and storage: the app runs on Railway, which logs your IP address; your data is stored in Supabase; rate-limit counters keyed by IP address are kept in Redis</li>
+          <li>• Hosting and storage: the app runs on Railway, which logs your IP address; your data is stored in Supabase; rate-limit counters, keyed by IP address before sign-in and by account ID after sign-in, are kept in Redis for at most one day</li>
           <li>• Poster images load directly from TMDB, which receives your IP address and which posters you view</li>
           <li>• Error reports sent to Sentry</li>
         </ul>

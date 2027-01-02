@@ -143,6 +143,23 @@ describe("PrivacyPolicy", () => {
     expect(screen.queryByText(/does not currently write anything to SIMKL/)).toBeNull();
   });
 
+  it("discloses that rate-limit counters are keyed by IP before sign-in and account ID after sign-in", () => {
+    render(
+      <MemoryRouter>
+        <PrivacyPolicy />
+      </MemoryRouter>
+    );
+    const ipItem = screen.getByText("IP address").closest("li");
+    expect(ipItem).toHaveTextContent(/before you sign in/i);
+    expect(ipItem).toHaveTextContent(/account ID/i);
+    expect(ipItem).toHaveTextContent(/at most one day/i);
+
+    const redisItem = screen.getByText("Redis").closest("li");
+    expect(redisItem).toHaveTextContent(/IP address before sign-in/i);
+    expect(redisItem).toHaveTextContent(/account ID after sign-in/i);
+    expect(redisItem).toHaveTextContent(/at most one day/i);
+  });
+
   it("names a private email for data requests and describes full consent withdrawal (#778)", () => {
     render(
       <MemoryRouter>
