@@ -158,6 +158,18 @@ async def _curate(
         )
 
 
+async def _lock_tournament_status(
+    db: AsyncSession, user_id: uuid.UUID, tournament_id: uuid.UUID
+) -> None:
+    """Take the non-blocking tournament_status lock scoped to (user_id, tournament_id).
+
+    Including user_id in the scope keeps each user's locks disjoint so a
+    non-owner cannot contend for the owner's lock before the ownership check
+    returns 404 (SEC-017, #1122).
+    """
+    await acquire_quota_lock_nowait(db, f"tournament_status:{user_id}", tournament_id)
+
+
 async def _load_tournament(
     tournament_id: uuid.UUID,
     user_id: uuid.UUID,
@@ -298,7 +310,7 @@ async def regenerate_tournament(
     # recorded during curation cannot be wiped by the match delete below (#692).
     # Non-blocking (AUD-01): a queued waiter would hold a pooled connection
     # through the LLM call.
-    await acquire_quota_lock_nowait(db, "tournament_status", tournament_id)
+    await _lock_tournament_status(db, uid, tournament_id)
 
     tournament = await _load_tournament(tournament_id, uid, db)
 
@@ -426,7 +438,7 @@ async def submit_match_result_endpoint(
     # flipped underneath the bracket write. Non-blocking (AUD-01, SEC-02):
     # regenerate holds this lock across an LLM call, so a queued waiter would
     # pin a pooled connection for up to LLM_TIMEOUT_SECONDS.
-    await acquire_quota_lock_nowait(db, "tournament_status", tournament_id)
+    await _lock_tournament_status(db, uid, tournament_id)
 
     tournament = await _load_tournament(tournament_id, uid, db)
     try:
@@ -475,7 +487,7 @@ async def abandon_tournament(
     # Same lock as submit_match_result_endpoint (SEC-19, #587), taken before
     # the read so a match result that just completed the bracket is visible.
     # Non-blocking for the same reason (AUD-01, SEC-02).
-    await acquire_quota_lock_nowait(db, "tournament_status", tournament_id)
+    await _lock_tournament_status(db, uid, tournament_id)
 
     stmt = select(Tournament).where(Tournament.id == tournament_id)
     result = await db.execute(stmt)
