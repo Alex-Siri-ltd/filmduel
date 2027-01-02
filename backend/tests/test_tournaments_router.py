@@ -1092,6 +1092,45 @@ class TestBracketSizeCap:
         assert resp.json() == {"count": 9, "max_bracket_size": 16}
 
 
+class TestDecadeFilterValidation:
+    def setup_method(self):
+        app.dependency_overrides.clear()
+
+    def teardown_method(self):
+        app.dependency_overrides.clear()
+
+    def test_create_rejects_malformed_decade_before_filtering(self):
+        user = _make_user()
+        mock_db = AsyncMock()
+        mock_db.add = MagicMock()
+        statements: list = []
+        quota_side_effect = _db_execute_side_effect(count=0)
+
+        async def record_execute(stmt, *args, **kwargs):
+            statements.append(stmt)
+            return await quota_side_effect(stmt, *args, **kwargs)
+
+        mock_db.execute = AsyncMock(side_effect=record_execute)
+        app.dependency_overrides[get_current_user] = lambda: user
+        app.dependency_overrides[get_db] = lambda: mock_db
+
+        with TestClient(app, headers=SPA_HEADERS, raise_server_exceptions=False) as client:
+            resp = client.post(
+                "/api/tournaments",
+                json={
+                    "name": "Test",
+                    "bracket_size": 8,
+                    "ai_curated": False,
+                    "filter_type": "decade",
+                    "filter_value": "99999999999s",
+                },
+            )
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "Invalid decade format"
+        assert not any("movies.year" in str(stmt) for stmt in statements)
+
+
 class TestMatchResultSyncsRatings:
     def setup_method(self):
         app.dependency_overrides.clear()

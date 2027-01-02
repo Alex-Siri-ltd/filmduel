@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests!!")
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.db import get_db
@@ -116,6 +117,19 @@ class TestGetPoolCountDecadeValueValidation:
             )
         assert resp.status_code == 200
         assert resp.json() == {"count": 0, "max_bracket_size": None}
+
+    @pytest.mark.parametrize("decade", ["99999999999s", "-199s", "1_990s"])
+    def test_malformed_decade_rejected_before_db(self, decade):
+        db = AsyncMock()
+        app.dependency_overrides[get_db] = lambda: db
+
+        resp = client.get(
+            f"/api/tournaments/pool-count?filter_type=decade&filter_value={decade}"
+        )
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "Invalid decade format"
+        db.execute.assert_not_awaited()
 
 
 class TestGetPoolCountFilterValueLength:

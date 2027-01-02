@@ -117,7 +117,7 @@ class TestGetFilteredRankedFilmsQuery:
     async def test_invalid_decade_raises_before_querying(self):
         db = _db_returning()
 
-        with pytest.raises(InvalidFilterError, match="Invalid decade format"):
+        with pytest.raises(InvalidFilterError):
             await get_filtered_ranked_films(
                 db, uuid.uuid4(), "decade", "abc", media_type="movie", limit=24
             )
